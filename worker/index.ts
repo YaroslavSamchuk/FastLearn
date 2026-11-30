@@ -15,10 +15,16 @@ import {
   MAX_FACTS_PER_SCOPE,
   buildPrimingAcknowledgement,
   buildSystemPrompt,
+  getFastModelCandidates,
   getFastThinkingConfig,
   getThinkingConfig,
   lockLatestUserMessage
 } from '../server/modelConfig.js';
+import {
+  getOpenAIProviderTargets,
+  runOpenAIChatCompletion,
+  runOpenAITextCompletion
+} from '../server/openaiCompat.js';
 import {
   MAX_CHAT_HISTORY_MESSAGES,
   buildChatContextTurns,
@@ -61,6 +67,23 @@ export interface Env {
   GOOGLE_CLIENT_SECRET: string;
   GEMINI_API_KEYS?: string;
   GEMINI_MODELS?: string;
+  GROQ_API_KEYS?: string;
+  GROQ_MODELS?: string;
+  CEREBRAS_API_KEYS?: string;
+  CEREBRAS_MODELS?: string;
+  OPENROUTER_API_KEYS?: string;
+  OPENROUTER_MODELS?: string;
+  NVIDIA_API_KEYS?: string;
+  NVIDIA_MODELS?: string;
+  MISTRAL_API_KEYS?: string;
+  MISTRAL_MODELS?: string;
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  CLOUDFLARE_API_KEYS?: string;
+  CLOUDFLARE_AI_MODELS?: string;
+  OPENAI_COMPAT_BASE_URL?: string;
+  OPENAI_COMPAT_API_KEYS?: string;
+  OPENAI_COMPAT_MODELS?: string;
+  APP_ORIGIN?: string;
   SEARXNG_URLS?: string;
   SEARXNG_API_KEY?: string;
 }
@@ -596,20 +619,25 @@ function buildContents(
   timeZone: string
 ) {
   const systemPrompt = buildSystemPrompt(language, memories, true);
+  const contextTurns = buildChatContextTurns(messages, {
+    language,
+    timeZone,
+    lockLatestMessage: lockLatestUserMessage,
+    maxMessages: MAX_CHAT_HISTORY_MESSAGES
+  });
 
-  return [
-    { role: 'user', parts: [{ text: `[System instructions]\n${systemPrompt}` }] },
-    {
-      role: 'model',
-      parts: [{ text: buildPrimingAcknowledgement(language) }]
-    },
-    ...buildChatContextTurns(messages, {
-      language,
-      timeZone,
-      lockLatestMessage: lockLatestUserMessage,
-      maxMessages: MAX_CHAT_HISTORY_MESSAGES
-    })
-  ];
+  return {
+    systemPrompt,
+    contextTurns,
+    contents: [
+      { role: 'user', parts: [{ text: `[System instructions]\n${systemPrompt}` }] },
+      {
+        role: 'model',
+        parts: [{ text: buildPrimingAcknowledgement(language) }]
+      },
+      ...contextTurns
+    ]
+  };
 }
 
 async function applyMemoryTool(
@@ -706,12 +734,16 @@ async function generateReply(
   onStatus: (event: AssistantStatusEvent) => void
 ): Promise<{ text: string; model: string }> {
   const keys = rotate(getKeys(env));
-  if (keys.length === 0) {
-    throw new HttpError(503, 'AI is not configured on the server. Add GEMINI_API_KEYS as a Worker secret.');
+  const openAiTargets = getOpenAIProviderTargets(env as unknown as Record<string, unknown>);
+  if (keys.length === 0 && openAiTargets.length === 0) {
+    throw new HttpError(
+      503,
+      'AI is not configured on the server. Add GEMINI_API_KEYS (or GROQ_API_KEYS / OPENROUTER_API_KEYS) as a Worker secret.'
+    );
   }
 
   const models = getModels(env);
-  const contents = buildContents(messages, language, memories, timeZone);
+  const { systemPrompt, contextTurns, contents } = buildContents(messages, language, memories, timeZone);
   const searchServers = parseSearchServers(env.SEARXNG_URLS);
   const searchApiKey = (env.SEARXNG_API_KEY ?? '').trim();
   const searchCoordinator = createDurableSearchCoordinator(env);
@@ -719,8 +751,9 @@ async function generateReply(
   const deadline = Date.now() + 55_000;
   let lastError = 'No model responded';
 
-  for (const model of models) {
-    for (let index = 0; index < keys.length; index += 1) {
+  if (keys.length > 0) {
+    for (const model of models) {
+      for (let index = 0; index < keys.length; index += 1) {
       if (Date.now() > deadline || signal.aborted) break;
 
       const started = Date.now();
@@ -750,18 +783,18 @@ async function generateReply(
                 },
                 generationConfig: {
                   temperature: 0.72,
-                  maxOutputTokens: 2048,
+                  maxOutputTokens: 4096,
                   ...(thinkingConfig ? { thinkingConfig } : {})
                 }
               })
             },
-            round === 0 ? 18_000 : 22_000,
+            round === 0 ? 12_000 : 20_000,
             signal
           );
 
           if (!response.ok) {
             lastError = await readUpstreamError(response);
-            modelUnavailable = response.status === 503 || response.status === 404;
+            modelUnavailable = response.status === 503 || response.status === 404 || response.status === 400;
             logEvent('gemini_error', {
               id,
               model,
@@ -932,7 +965,42 @@ async function generateReply(
       }
     }
 
-    if (Date.now() > deadline || signal.aborted) break;
+      if (Date.now() > deadline || signal.aborted) break;
+    }
+  }
+
+  if (openAiTargets.length > 0 && Date.now() < deadline && !signal.aborted) {
+    const fallback = await runOpenAIChatCompletion({
+      targets: openAiTargets,
+      systemPrompt,
+      contextTurns,
+      toolDeclarations: ALL_TOOL_DECLARATIONS,
+      enableTools: true,
+      searchConfig: {
+        servers: searchServers,
+        apiKey: searchApiKey,
+        coordinator: searchCoordinator
+      },
+      turnBudget,
+      decisionApiKey: keys[0] || '',
+      deadline,
+      signal,
+      onMemoryTool: async (name, args) => {
+        const operation = await applyMemoryTool(env, ownerId, memories, name, args);
+        memories = operation.memories;
+        if (operation.event) onMemory(operation.event);
+        return operation.result;
+      },
+      onSearch,
+      onSources,
+      onStatus,
+      onLog: (event, data) => logEvent(event, { id, ...data })
+    });
+    if (fallback.ok) {
+      return { text: fallback.text, model: fallback.model };
+    } else if (fallback.error) {
+      lastError = fallback.error;
+    }
   }
 
   throw new HttpError(502, `AI request failed: ${lastError}`);
@@ -1128,7 +1196,7 @@ async function translateWithGemini(
     return { translation: '', failures: ['GEMINI_API_KEYS is not configured on the Worker'] };
   }
 
-  const models = getModels(env).slice(0, 2);
+  const models = getFastModelCandidates(getModels(env), 4);
   const languageNames: Record<string, string> = {
     da: 'Danish',
     en: 'English',
@@ -1166,7 +1234,7 @@ async function translateWithGemini(
           : 'network request failed';
         failures.push(`Gemini (${model}) ${reason}`);
         logEvent('translation_provider_failed', { provider: 'Gemini', model, reason });
-        continue;
+        break;
       } finally {
         clearTimeout(timer);
       }
@@ -1178,6 +1246,7 @@ async function translateWithGemini(
           model,
           status: response.status
         });
+        if (response.status === 503 || response.status === 404 || response.status === 400) break;
         continue;
       }
 
@@ -1249,7 +1318,26 @@ async function translateText(
     }
     const gemini = await translateWithGemini(text, sourceLang, targetLang, env);
     resolved = gemini.translation;
-    if (!resolved) failures.push(...gemini.failures);
+    if (!resolved) {
+      failures.push(...gemini.failures);
+      const openAiTargets = getOpenAIProviderTargets(env as unknown as Record<string, unknown>);
+      if (openAiTargets.length > 0) {
+        const languageNames: Record<string, string> = { da: 'Danish', en: 'English', uk: 'Ukrainian' };
+        const prompt = `Translate this ${languageNames[sourceLang] ?? sourceLang} text into ${languageNames[targetLang] ?? targetLang}. Preserve its meaning and punctuation. Return only the translation, with no explanation or quotes.\n\n${JSON.stringify(text)}`;
+        const openAi = await runOpenAITextCompletion({
+          targets: openAiTargets,
+          prompt,
+          maxTokens: 120,
+          temperature: 0.1,
+          timeoutMs: 3_500
+        });
+        if (openAi.ok && openAi.text) {
+          resolved = openAi.text;
+        } else {
+          failures.push(...openAi.failures);
+        }
+      }
+    }
   }
 
   if (resolved) {
@@ -1844,7 +1932,7 @@ async function handleTitle(request: Request, env: Env, id: string): Promise<Resp
 
   const language = raw.language === 'en' ? 'en' : 'da';
   const keys = rotate(getKeys(env));
-  const models = getModels(env);
+  const models = getFastModelCandidates(getModels(env), 4);
 
   const prompt = language === 'da'
     ? `Giv en meget kort og præcis overskrift (2-5 ord, maks 35 tegn) til en samtale, der starter med: "${message.slice(0, 300)}". Svar KUN med selve overskriften uden citationstegn, punktum eller forklaringer.`
@@ -1853,11 +1941,14 @@ async function handleTitle(request: Request, env: Env, id: string): Promise<Resp
   for (const model of models) {
     const thinkingConfig = getFastThinkingConfig(model);
     for (const key of keys) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4_500);
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
         const upstream = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
             generationConfig: {
@@ -1868,7 +1959,7 @@ async function handleTitle(request: Request, env: Env, id: string): Promise<Resp
           })
         });
         if (!upstream.ok) {
-          if (upstream.status === 503 || upstream.status === 404) break;
+          if (upstream.status === 503 || upstream.status === 404 || upstream.status === 400) break;
           continue;
         }
         const data = await upstream.json();
@@ -1882,6 +1973,26 @@ async function handleTitle(request: Request, env: Env, id: string): Promise<Resp
         }
       } catch {
         // try next
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  const openAiTargets = getOpenAIProviderTargets(env as unknown as Record<string, unknown>);
+  if (openAiTargets.length > 0) {
+    const openAiTitle = await runOpenAITextCompletion({
+      targets: openAiTargets,
+      prompt,
+      maxTokens: 60,
+      temperature: 0.3,
+      timeoutMs: 4_500
+    });
+    if (openAiTitle.ok && openAiTitle.text) {
+      const title = openAiTitle.text.replace(/["'\n\r#*_]/g, '').trim().slice(0, 45);
+      if (title) {
+        logEvent('title_ok', { id, model: openAiTitle.model, title });
+        return json({ title });
       }
     }
   }
@@ -2186,7 +2297,18 @@ async function routeApi(
   }
 
   if (url.pathname === '/api/health') {
-    const configured = getKeys(env).length > 0;
+    const hasGemini = getKeys(env).length > 0;
+    const openAiTargets = getOpenAIProviderTargets(env as unknown as Record<string, unknown>);
+    const geminiModels = getModels(env);
+    const providers = [
+      ...(hasGemini ? ['Google Gemini'] : []),
+      ...openAiTargets.map((target) => target.label)
+    ];
+    const models = [
+      ...(hasGemini ? geminiModels : []),
+      ...openAiTargets.flatMap((target) => target.models.map((model) => `${target.id}:${model}`))
+    ];
+    const configured = providers.length > 0;
     const searchServers = parseSearchServers(env.SEARXNG_URLS);
     const warmPromise = prewarmSearchServers(searchServers, {
       apiKey: (env.SEARXNG_API_KEY ?? '').trim()
@@ -2195,8 +2317,9 @@ async function routeApi(
     return json({
       status: configured ? 'online' : 'degraded',
       edge: 'Cloudflare Worker',
-      provider: 'Google Gemini',
-      models: getModels(env),
+      provider: providers.join(', ') || 'Google Gemini',
+      providers,
+      models: configured ? models : geminiModels,
       searchServers,
       configured,
       time: new Date().toISOString()

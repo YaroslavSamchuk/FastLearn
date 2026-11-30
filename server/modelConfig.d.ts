@@ -1,10 +1,13 @@
 export const MAX_FACT_CHARS: number;
 export const MAX_FACTS_PER_SCOPE: number;
+export const MAX_CHAT_THINKING_TOKENS: number;
 export const DEFAULT_GEMINI_MODEL_LIST: string[];
 export const DEFAULT_GEMINI_MODELS: string;
 
+export function getFastModelCandidates(models?: string[] | string, limit?: number): string[];
+
 export function getThinkingConfig(model: string): {
-  thinkingLevel: 'medium' | 'low';
+  thinkingLevel: 'minimal' | 'low' | 'medium';
   thinkingBudget?: never;
 } | {
   thinkingBudget: number;

@@ -1,29 +1,93 @@
 export const MAX_FACT_CHARS = 200;
 export const MAX_FACTS_PER_SCOPE = 100;
+export const MAX_CHAT_THINKING_TOKENS = 2500;
 export const DEFAULT_GEMINI_MODEL_LIST = [
-  'gemma-4-31b-it',
+  'gemini-3-flash-preview',
+  'gemini-3.6-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemma-4-26b-a4b-it',
-  'gemini-flash-lite-latest'
+  'gemma-4-31b-it'
 ];
 export const DEFAULT_GEMINI_MODELS = DEFAULT_GEMINI_MODEL_LIST.join(',');
 
+const FAST_MODEL_PRIORITY = [
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3.1-flash-lite',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3-flash-preview',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash'
+];
+
+export function getFastModelCandidates(models = DEFAULT_GEMINI_MODEL_LIST, limit = 4) {
+  const list = Array.isArray(models)
+    ? models.map((m) => String(m || '').trim()).filter(Boolean)
+    : String(models || '')
+        .split(',')
+        .map((m) => m.trim())
+        .filter(Boolean);
+
+  const unique = Array.from(new Set(list));
+  const rank = (model) => {
+    const normalized = model.toLowerCase();
+    const exactIdx = FAST_MODEL_PRIORITY.indexOf(normalized);
+    if (exactIdx !== -1) return exactIdx;
+    if (normalized.includes('flash-lite')) return 20;
+    if (normalized.startsWith('gemini-3') && !normalized.includes('3.8') && !normalized.includes('pro')) return 30;
+    if (normalized.startsWith('gemma-4-31b')) return 99;
+    if (normalized.startsWith('gemma-4')) return 90;
+    return 50;
+  };
+
+  return unique
+    .slice()
+    .sort((a, b) => rank(a) - rank(b))
+    .slice(0, Math.max(1, limit));
+}
+
 export function getThinkingConfig(model) {
-  const normalized = model.toLowerCase();
+  const normalized = String(model ?? '').toLowerCase();
 
   if (normalized.includes('gemini-2.5')) {
-    return { thinkingBudget: 4096 };
-  }
-
-  if (normalized === 'gemini-flash-lite-latest') {
-    return { thinkingLevel: 'medium' };
+    return { thinkingBudget: 2560 };
   }
 
   if (/^gemini-3-pro-preview(?:-|$)/.test(normalized)) {
     return { thinkingLevel: 'low' };
   }
 
-  if (/^gemini-(?:3|4)(?:[.-]|$)/.test(normalized)) {
+  if (/^gemini-3-flash-preview(?:-|$)/.test(normalized)) {
+    return { thinkingBudget: 2048 };
+  }
+
+  if (/^gemini-3\.6-flash(?:-|$)/.test(normalized) || normalized === 'gemini-3.5-flash') {
+    return { thinkingLevel: 'minimal' };
+  }
+
+  if (
+    normalized === 'gemini-flash-lite-latest' ||
+    /^gemini-3\.(?:1|5)-flash-lite(?:-|$)/.test(normalized)
+  ) {
+    return { thinkingLevel: 'low' };
+  }
+
+  if (/^gemma-4(?:[.-]|$)/.test(normalized)) {
+    // Gemma 4 in Gemini API only accepts minimal (off) or high (unbounded), rejecting thinkingBudget/low/medium.
+    return { thinkingLevel: 'minimal' };
+  }
+
+  if (/^gemini-4(?:[.-]|$)/.test(normalized)) {
     return { thinkingLevel: 'medium' };
+  }
+
+  if (/^gemini-3(?:[.-]|$)/.test(normalized) || normalized === 'gemini-flash-latest') {
+    return { thinkingLevel: 'low' };
   }
 
   return null;
@@ -36,15 +100,21 @@ export function getFastThinkingConfig(model) {
     return { thinkingBudget: 0 };
   }
 
-  if (normalized === 'gemini-flash-lite-latest') {
-    return { thinkingLevel: 'minimal' };
-  }
-
-  if (/^gemini-3-pro-preview(?:-|$)/.test(normalized)) {
+  if (
+    /^gemini-3\.8-flash(?:-|$)/.test(normalized) ||
+    /^gemini-3\.7-flash(?:-|$)/.test(normalized) ||
+    normalized === 'gemini-flash-latest' ||
+    /^gemini-3-pro-preview(?:-|$)/.test(normalized) ||
+    /^gemini-4(?:[.-]|$)/.test(normalized)
+  ) {
     return { thinkingLevel: 'low' };
   }
 
-  if (/^gemini-3(?:[.-]|$)/.test(normalized) || /^gemma-4(?:[.-]|$)/.test(normalized)) {
+  if (
+    normalized === 'gemini-flash-lite-latest' ||
+    /^gemini-3(?:[.-]|$)/.test(normalized) ||
+    /^gemma-4(?:[.-]|$)/.test(normalized)
+  ) {
     return { thinkingLevel: 'minimal' };
   }
 

@@ -3,7 +3,13 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import crypto from 'node:crypto';
-import { generateChatTitle, getSearchConfigFromEnv, keyRotator, streamChatCompletion } from './llm.js';
+import {
+  generateChatTitle,
+  getConfiguredOpenAITargets,
+  getSearchConfigFromEnv,
+  keyRotator,
+  streamChatCompletion
+} from './llm.js';
 import {
   MAX_CHAT_HISTORY_MESSAGES,
   compactMessagesSources,
@@ -429,16 +435,29 @@ app.put('/api/workspace', requireAuth, async (req, res, next) => {
 
 app.get('/api/health', (_req, res) => {
   const searchConfig = getSearchConfigFromEnv();
+  const openAiTargets = getConfiguredOpenAITargets();
+  const hasGemini = keyRotator.totalKeys > 0;
+  const geminiModels = (process.env.GEMINI_MODELS || DEFAULT_GEMINI_MODELS)
+    .split(',')
+    .map((model) => model.trim())
+    .filter(Boolean);
+  const providers = [
+    ...(hasGemini ? ['Google Gemini'] : []),
+    ...openAiTargets.map((target) => target.label)
+  ];
+  const models = [
+    ...(hasGemini ? geminiModels : []),
+    ...openAiTargets.flatMap((target) => target.models.map((model) => `${target.id}:${model}`))
+  ];
+  const configured = providers.length > 0;
   void prewarmSearchServers(searchConfig.servers, { apiKey: searchConfig.apiKey });
   res.json({
-    status: keyRotator.totalKeys > 0 ? 'online' : 'degraded',
+    status: configured ? 'online' : 'degraded',
     server: 'Express',
-    provider: 'Google Gemini',
-    models: (process.env.GEMINI_MODELS || DEFAULT_GEMINI_MODELS)
-      .split(',')
-      .map((model) => model.trim())
-      .filter(Boolean),
-    configured: keyRotator.totalKeys > 0,
+    provider: providers.join(', ') || 'Google Gemini',
+    providers,
+    models: configured ? models : geminiModels,
+    configured,
     searchServers: searchConfig.servers,
     voices: VOICES
   });
@@ -459,8 +478,8 @@ app.post('/api/chat', requireAuth, async (req, res) => {
   const language = req.body?.language === 'en' ? 'en' : 'da';
   const timeZone = sanitizeTimeZone(req.body?.timeZone);
 
-  if (keyRotator.totalKeys === 0) {
-    res.status(503).json({ error: 'AI is not configured. Add GEMINI_API_KEYS to .env.' });
+  if (keyRotator.totalKeys === 0 && getConfiguredOpenAITargets().length === 0) {
+    res.status(503).json({ error: 'AI is not configured. Add GEMINI_API_KEYS (or GROQ_API_KEYS / OPENROUTER_API_KEYS) to .env.' });
     return;
   }
 

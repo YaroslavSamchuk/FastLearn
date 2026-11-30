@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ALL_TOOL_DECLARATIONS } from './modelConfig.js';
+import { createTurnSearchBudget } from './searchRouter.js';
+import {
+  buildOpenAIMessages,
+  convertGeminiToolsToOpenAI,
+  getOpenAIProviderTargets,
+  getOpenAIReasoningParams,
+  runOpenAIChatCompletion,
+  runOpenAITextCompletion,
+  stripThinkingTags
+} from './openaiCompat.js';
+
+test('collects configured OpenAI-compatible provider targets without exposing unconfigured ones', () => {
+  const targets = getOpenAIProviderTargets({
+    GROQ_API_KEYS: 'gsk_1, gsk_2',
+    OPENROUTER_API_KEYS: 'or_1',
+    OPENROUTER_MODELS: 'nvidia/nemotron-3.5-lightning:free, baidu/ernie-5.5-flash-preview:free',
+    CLOUDFLARE_ACCOUNT_ID: 'acc_123',
+    CLOUDFLARE_API_KEYS: 'cf_tok'
+  });
+
+  assert.deepEqual(
+    targets.map((t) => t.id),
+    ['groq', 'openrouter', 'cloudflare']
+  );
+  assert.equal(targets[0].keys.length, 2);
+  assert.equal(targets[0].models.includes('openai/gpt-oss-120b'), true);
+  assert.deepEqual(targets[1].models, [
+    'nvidia/nemotron-3.5-lightning:free',
+    'baidu/ernie-5.5-flash-preview:free'
+  ]);
+  assert.match(targets[2].endpoint, /acc_123\/ai\/v1\/chat\/completions$/);
+});
+
+test('converts Gemini tool declarations into valid lowercase JSON schema OpenAI tools', () => {
+  const tools = convertGeminiToolsToOpenAI(ALL_TOOL_DECLARATIONS);
+  assert.equal(tools.length, ALL_TOOL_DECLARATIONS.length);
+  const webTool = tools.find((t) => t.function.name === 'web_search');
+  assert.equal(webTool.type, 'function');
+  assert.equal(webTool.function.parameters.type, 'object');
+  assert.equal(webTool.function.parameters.properties.limit.type, 'integer');
+  assert.equal(webTool.function.parameters.properties.query.type, 'string');
+});
+
+test('strips <think> and <thought> blocks and converts chat history turns', () => {
+  assert.equal(stripThinkingTags('<think>internal steps</think>\nGodt gået!'), 'Godt gået!');
+  assert.equal(stripThinkingTags('<thought>reasoning</thought>Hej!'), 'Hej!');
+
+  const msgs = buildOpenAIMessages('System coach', [
+    { role: 'user', parts: [{ text: 'Hej' }] },
+    { role: 'model', parts: [{ text: 'Hej! Hvordan går det?' }] }
+  ]);
+  assert.deepEqual(msgs, [
+    { role: 'system', content: 'System coach' },
+    { role: 'user', content: 'Hej' },
+    { role: 'assistant', content: 'Hej! Hvordan går det?' }
+  ]);
+});
+
+test('executes multi-round tool calls and falls back across models in runOpenAIChatCompletion', async () => {
+  const requests = [];
+  let memoryCalled = null;
+
+  const mockFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+
+    if (body.model === 'bad-model') {
+      return new Response(JSON.stringify({ error: { message: 'Model overloaded' } }), { status: 503 });
+    }
+
+    if (requests.length === 2) {
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                role: 'assistant',
+                content: '',
+                tool_calls: [
+                  {
+                    id: 'call_1',
+                    type: 'function',
+                    function: {
+                      name: 'save_memory',
+                      arguments: JSON.stringify({ fact: 'Вчить данську мову', scope: 'da' })
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }),
+        { status: 200 }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: '<think>checked grammar</think>Det er rigtigt!'
+            }
+          }
+        ]
+      }),
+      { status: 200 }
+    );
+  };
+
+  const result = await runOpenAIChatCompletion({
+    targets: [
+      {
+        id: 'groq',
+        label: 'Groq',
+        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+        keys: ['k1', 'k2'],
+        models: ['bad-model', 'openai/gpt-oss-120b'],
+        extraHeaders: {}
+      }
+    ],
+    systemPrompt: 'Coach',
+    contextTurns: [{ role: 'user', parts: [{ text: 'Jeg lærer dansk' }] }],
+    toolDeclarations: ALL_TOOL_DECLARATIONS,
+    enableTools: true,
+    turnBudget: createTurnSearchBudget(),
+    fetchImpl: mockFetch,
+    onMemoryTool: async (name, args) => {
+      memoryCalled = { name, args };
+      return { ok: true };
+    }
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.model, 'groq:openai/gpt-oss-120b');
+  assert.equal(result.text, 'Det er rigtigt!');
+  assert.deepEqual(memoryCalled, {
+    name: 'save_memory',
+    args: { fact: 'Вчить данську мову', scope: 'da' }
+  });
+  // bad-model returned 503 so it skipped key #2 and immediately moved to gpt-oss-120b
+  assert.equal(requests.length, 3);
+  assert.equal(requests[0].model, 'bad-model');
+  assert.equal(requests[1].model, 'openai/gpt-oss-120b');
+  assert.equal(requests[2].messages.at(-1).role, 'tool');
+});
+
+test('runOpenAITextCompletion returns clean translated output', async () => {
+  const result = await runOpenAITextCompletion({
+    targets: [
+      {
+        id: 'groq',
+        label: 'Groq',
+        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+        keys: ['k1'],
+        models: ['openai/gpt-oss-20b'],
+        extraHeaders: {}
+      }
+    ],
+    prompt: 'Translate to Ukrainian: Hej',
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '<think>ok</think>Привіт' } }]
+        }),
+        { status: 200 }
+      )
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.text, 'Привіт');
+  assert.equal(result.model, 'groq:openai/gpt-oss-20b');
+});
+
+test('applies 2.5k reasoning token cap on OpenRouter and low effort on Groq/Cerebras reasoning models', () => {
+  assert.deepEqual(getOpenAIReasoningParams('openrouter', 'google/gemma-4-31b-it:free', 'chat'), {
+    reasoning: { max_tokens: 2500, exclude: true }
+  });
+  assert.deepEqual(getOpenAIReasoningParams('openrouter', 'google/gemma-4-31b-it:free', 'fast'), {
+    reasoning: { max_tokens: 0, exclude: true }
+  });
+  assert.deepEqual(getOpenAIReasoningParams('groq', 'qwen/qwen3.8-27b', 'chat'), {
+    reasoning_effort: 'low'
+  });
+  assert.deepEqual(getOpenAIReasoningParams('groq', 'llama-3.3-70b-versatile', 'chat'), {});
+});

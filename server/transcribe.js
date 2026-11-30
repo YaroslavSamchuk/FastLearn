@@ -7,7 +7,8 @@ import {
   resolveWordListPronunciation
 } from './ipa.js';
 import { keyRotator } from './llm.js';
-import { DEFAULT_GEMINI_MODELS, getFastThinkingConfig } from './modelConfig.js';
+import { DEFAULT_GEMINI_MODELS, getFastModelCandidates, getFastThinkingConfig } from './modelConfig.js';
+import { getOpenAIProviderTargets, runOpenAITextCompletion } from './openaiCompat.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_IPA_DIR = path.resolve(__dirname, '..', 'public', 'ipa');
@@ -96,11 +97,13 @@ async function translateWithGemini(text, sourceLang, targetLang) {
   const keys = keyRotator.getKeysForRequest().slice(0, 2);
   if (keys.length === 0) return '';
 
-  const models = (process.env.GEMINI_MODELS || DEFAULT_GEMINI_MODELS)
-    .split(',')
-    .map((model) => model.trim())
-    .filter(Boolean)
-    .slice(0, 2);
+  const models = getFastModelCandidates(
+    (process.env.GEMINI_MODELS || DEFAULT_GEMINI_MODELS)
+      .split(',')
+      .map((model) => model.trim())
+      .filter(Boolean),
+    4
+  );
 
   const languageNames = { da: 'Danish', en: 'English', uk: 'Ukrainian' };
   const prompt = `Translate this ${languageNames[sourceLang] ?? sourceLang} text into ${languageNames[targetLang] ?? targetLang}. Preserve its meaning and punctuation. Return only the translation, with no explanation or quotes.\n\n${JSON.stringify(text)}`;
@@ -127,7 +130,9 @@ async function translateWithGemini(text, sourceLang, targetLang) {
         );
 
         if (!response.ok) {
-          keyRotator.reportFailure(key, response.status);
+          const isModelLevelSpike = response.status === 503 || response.status === 404 || response.status === 400;
+          if (!isModelLevelSpike) keyRotator.reportFailure(key, response.status);
+          if (isModelLevelSpike) break;
           continue;
         }
 
@@ -152,7 +157,24 @@ async function translateWithGemini(text, sourceLang, targetLang) {
 async function translateText(text, sourceLang, targetLang) {
   const googleResult = await translateWithGoogle(text, sourceLang, targetLang);
   if (googleResult) return googleResult;
-  return translateWithGemini(text, sourceLang, targetLang);
+  const geminiResult = await translateWithGemini(text, sourceLang, targetLang);
+  if (geminiResult) return geminiResult;
+
+  const openAiTargets = getOpenAIProviderTargets(process.env);
+  if (openAiTargets.length > 0) {
+    const languageNames = { da: 'Danish', en: 'English', uk: 'Ukrainian' };
+    const prompt = `Translate this ${languageNames[sourceLang] ?? sourceLang} text into ${languageNames[targetLang] ?? targetLang}. Preserve its meaning and punctuation. Return only the translation, with no explanation or quotes.\n\n${JSON.stringify(text)}`;
+    const openAiResult = await runOpenAITextCompletion({
+      targets: openAiTargets,
+      prompt,
+      maxTokens: 120,
+      temperature: 0.1,
+      timeoutMs: 3_500
+    });
+    if (openAiResult.ok && openAiResult.text) return openAiResult.text;
+  }
+
+  return '';
 }
 
 async function readLocalShard(language, hash) {

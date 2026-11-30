@@ -4,6 +4,7 @@ import {
   DEFAULT_GEMINI_MODELS,
   buildPrimingAcknowledgement,
   buildSystemPrompt,
+  getFastModelCandidates,
   getFastThinkingConfig,
   getThinkingConfig,
   lockLatestUserMessage
@@ -14,6 +15,11 @@ import {
   compactActiveContentsToolHistory,
   extractSearchDigest
 } from './historyCompactor.js';
+import {
+  getOpenAIProviderTargets,
+  runOpenAIChatCompletion,
+  runOpenAITextCompletion
+} from './openaiCompat.js';
 import {
   SEARCH_TOOL_NAMES,
   createTurnSearchBudget,
@@ -31,6 +37,10 @@ export function getSearchConfigFromEnv(env = process.env) {
     servers: parseSearchServers(env.SEARXNG_URLS),
     apiKey: typeof env.SEARXNG_API_KEY === 'string' ? env.SEARXNG_API_KEY.trim() : ''
   };
+}
+
+export function getConfiguredOpenAITargets(env = process.env) {
+  return getOpenAIProviderTargets(env);
 }
 
 // ==========================================
@@ -127,6 +137,13 @@ export async function streamChatCompletion({
   const searchConfig = getSearchConfigFromEnv();
   const turnBudget = createTurnSearchBudget();
 
+  const contextTurns = buildChatContextTurns(messages, {
+    language,
+    timeZone,
+    lockLatestMessage: lockLatestUserMessage,
+    maxMessages: MAX_CHAT_HISTORY_MESSAGES
+  });
+
   // Initial priming + 15-message chronological window + latest message language lock
   const contents = [
     {
@@ -137,12 +154,7 @@ export async function streamChatCompletion({
       role: 'model',
       parts: [{ text: buildPrimingAcknowledgement(language) }]
     },
-    ...buildChatContextTurns(messages, {
-      language,
-      timeZone,
-      lockLatestMessage: lockLatestUserMessage,
-      maxMessages: MAX_CHAT_HISTORY_MESSAGES
-    })
+    ...contextTurns
   ];
 
   // Ordered model candidates. Override with GEMINI_MODELS (comma separated) when needed.
@@ -153,20 +165,22 @@ export async function streamChatCompletion({
 
   // Get ordered keys starting with the NEXT key in line for this new request
   const requestKeys = keyRotator.getKeysForRequest();
+  const openAiTargets = getOpenAIProviderTargets(process.env);
 
   let success = false;
   let lastError = null;
   const deadline = Date.now() + 65_000;
 
-  for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
-    if (Date.now() > deadline) break;
-    const model = candidateModels[mIdx];
-    const isPrimary = (mIdx === 0);
+  if (requestKeys.length > 0) {
+    for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
+      if (Date.now() > deadline) break;
+      const model = candidateModels[mIdx];
+      const isPrimary = (mIdx === 0);
 
-    if (!isPrimary) {
-      console.warn(`[Gemini Failover] Trying backup model: ${model}`);
-    }
-    const thinkingConfig = getThinkingConfig(model);
+      if (!isPrimary) {
+        console.warn(`[Gemini Failover] Trying backup model: ${model}`);
+      }
+      const thinkingConfig = getThinkingConfig(model);
 
     for (let kIdx = 0; kIdx < requestKeys.length; kIdx++) {
       if (Date.now() > deadline) break;
@@ -192,14 +206,14 @@ export async function streamChatCompletion({
               ? { toolConfig: { functionCallingConfig: { mode: allowToolsThisRound ? 'AUTO' : 'NONE' } } }
               : {}),
             generationConfig: {
-              maxOutputTokens: 2048,
+              maxOutputTokens: 4096,
               temperature: 0.72,
               ...(thinkingConfig ? { thinkingConfig } : {})
             }
           };
 
           const roundController = new AbortController();
-          const roundTimeoutMs = Math.max(4_000, Math.min(round === 0 ? 22_000 : 25_000, deadline - Date.now()));
+          const roundTimeoutMs = Math.max(3_500, Math.min(round === 0 ? 12_000 : 20_000, deadline - Date.now()));
           const roundTimer = setTimeout(() => roundController.abort(), roundTimeoutMs);
           let res;
           try {
@@ -214,7 +228,7 @@ export async function streamChatCompletion({
           }
 
           if (!res.ok) {
-            const isModelLevelSpike = res.status === 503 || res.status === 404;
+            const isModelLevelSpike = res.status === 503 || res.status === 404 || res.status === 400;
             if (!isModelLevelSpike) {
               keyRotator.reportFailure(key, res.status);
             }
@@ -341,12 +355,39 @@ export async function streamChatCompletion({
       }
     }
 
-    // If primary model succeeded on any key, break out! Backup model is NEVER called.
-    if (success) break;
+      // If primary model succeeded on any key, break out! Backup model is NEVER called.
+      if (success) break;
+    }
+  }
+
+  if (!success && openAiTargets.length > 0 && Date.now() < deadline) {
+    console.warn('[AI Failover] Trying OpenAI-compatible fallback providers...');
+    const fallbackResult = await runOpenAIChatCompletion({
+      targets: openAiTargets,
+      systemPrompt,
+      contextTurns,
+      toolDeclarations: AI_TOOLS,
+      enableTools: toolsEnabled,
+      searchConfig,
+      turnBudget,
+      decisionApiKey: requestKeys[0] || '',
+      deadline,
+      onMemoryTool: onToolCall,
+      onSearch,
+      onSources,
+      onStatus
+    });
+    if (fallbackResult.ok) {
+      await streamWords(fallbackResult.text, onToken);
+      success = true;
+      if (onDone) onDone();
+    } else if (fallbackResult.error) {
+      lastError = new Error(fallbackResult.error);
+    }
   }
 
   if (!success) {
-    if (onError) onError(lastError || new Error('All Gemini models/keys are currently limited. Please retry in a few moments.'));
+    if (onError) onError(lastError || new Error('All AI models/keys are currently limited. Please retry in a few moments.'));
   }
 }
 
@@ -360,7 +401,7 @@ async function streamWords(text, onToken) {
   }
 }
 
-// Generate concise, contextual chat title using Gemini
+// Generate concise, contextual chat title using Gemini or configured OpenAI-compatible providers
 export async function generateChatTitle({ message, language = 'da' }) {
   const cleanMsg = typeof message === 'string' ? message.trim().slice(0, 300) : '';
   if (!cleanMsg) return language === 'da' ? 'Ny samtale' : 'New conversation';
@@ -369,10 +410,13 @@ export async function generateChatTitle({ message, language = 'da' }) {
     ? `Giv en meget kort og præcis overskrift (2-5 ord, maks 35 tegn) til en samtale, der starter med: "${cleanMsg}". Svar KUN med selve overskriften uden citationstegn, punktum eller forklaringer.`
     : `Generate a very short, concise title (2-5 words, max 35 characters) for a conversation that starts with: "${cleanMsg}". Respond ONLY with the title itself, without quotes, periods, or explanations.`;
 
-  const candidateModels = (process.env.GEMINI_MODELS || DEFAULT_GEMINI_MODELS)
-    .split(',')
-    .map((m) => m.trim())
-    .filter(Boolean);
+  const candidateModels = getFastModelCandidates(
+    (process.env.GEMINI_MODELS || DEFAULT_GEMINI_MODELS)
+      .split(',')
+      .map((m) => m.trim())
+      .filter(Boolean),
+    4
+  );
 
   const requestKeys = keyRotator.getKeysForRequest();
 
@@ -381,7 +425,7 @@ export async function generateChatTitle({ message, language = 'da' }) {
     for (const key of requestKeys) {
       try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 8000);
+        const timeout = setTimeout(() => controller.abort(), 4_500);
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
         const res = await fetch(url, {
           method: 'POST',
@@ -398,7 +442,7 @@ export async function generateChatTitle({ message, language = 'da' }) {
         });
         clearTimeout(timeout);
         if (!res.ok) {
-          if (res.status === 503 || res.status === 404) break;
+          if (res.status === 503 || res.status === 404 || res.status === 400) break;
           continue;
         }
         const data = await res.json();
@@ -419,6 +463,21 @@ export async function generateChatTitle({ message, language = 'da' }) {
       } catch {
         // try next key/model
       }
+    }
+  }
+
+  const openAiTargets = getOpenAIProviderTargets(process.env);
+  if (openAiTargets.length > 0) {
+    const openAiTitle = await runOpenAITextCompletion({
+      targets: openAiTargets,
+      prompt,
+      maxTokens: 60,
+      temperature: 0.3,
+      timeoutMs: 4_500
+    });
+    if (openAiTitle.ok && openAiTitle.text) {
+      const title = openAiTitle.text.replace(/["'\n\r#*_]/g, '').trim().slice(0, 45);
+      if (title) return title;
     }
   }
 

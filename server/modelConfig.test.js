@@ -8,34 +8,63 @@ import {
   buildPrimingAcknowledgement,
   buildSystemPrompt,
   getChatLanguageInstruction,
+  getFastModelCandidates,
   getFastThinkingConfig,
   getThinkingConfig,
   lockLatestUserMessage
 } from './modelConfig.js';
 
-test('sets medium thinking on supported Gemini 3 chat models', () => {
+test('configures fast, high-limit Gemini default models and capped per-model thinking settings', () => {
   assert.deepEqual(DEFAULT_GEMINI_MODEL_LIST, [
-    'gemma-4-31b-it',
+    'gemini-3-flash-preview',
+    'gemini-3.6-flash',
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
     'gemma-4-26b-a4b-it',
-    'gemini-flash-lite-latest'
+    'gemma-4-31b-it'
   ]);
-  assert.deepEqual(getThinkingConfig('gemini-3-flash-preview'), { thinkingLevel: 'medium' });
-  assert.deepEqual(getThinkingConfig('gemini-flash-lite-latest'), { thinkingLevel: 'medium' });
+  assert.deepEqual(getThinkingConfig('gemini-3-flash-preview'), { thinkingBudget: 2048 });
+  assert.deepEqual(getThinkingConfig('gemini-3.6-flash'), { thinkingLevel: 'minimal' });
+  assert.deepEqual(getThinkingConfig('gemini-4-hydrogen'), { thinkingLevel: 'medium' });
+  assert.deepEqual(getThinkingConfig('gemini-3.8-flash'), { thinkingLevel: 'low' });
+  assert.deepEqual(getThinkingConfig('gemini-3.5-flash-lite'), { thinkingLevel: 'low' });
+  assert.deepEqual(getThinkingConfig('gemini-3.1-flash-lite'), { thinkingLevel: 'low' });
+  assert.deepEqual(getThinkingConfig('gemini-flash-lite-latest'), { thinkingLevel: 'low' });
 });
 
-test('uses supported thinking settings for other Gemini model generations', () => {
-  assert.deepEqual(getThinkingConfig('gemini-2.5-flash'), { thinkingBudget: 4096 });
+test('uses supported thinking settings for Gemma 4 and legacy Gemini models', () => {
+  assert.deepEqual(getThinkingConfig('gemini-2.5-flash'), { thinkingBudget: 2560 });
   assert.deepEqual(getThinkingConfig('gemini-3-pro-preview'), { thinkingLevel: 'low' });
-  assert.equal(getThinkingConfig('gemma-4-26b-a4b-it'), null);
+  assert.deepEqual(getThinkingConfig('gemma-4-26b-a4b-it'), { thinkingLevel: 'minimal' });
+  assert.deepEqual(getThinkingConfig('gemma-4-31b-it'), { thinkingLevel: 'minimal' });
 });
 
-test('uses minimal or zero thinking for low-latency translation calls', () => {
+test('uses minimal or supported low thinking for low-latency translation and title calls', () => {
   assert.deepEqual(getFastThinkingConfig('gemini-flash-lite-latest'), { thinkingLevel: 'minimal' });
   assert.deepEqual(getFastThinkingConfig('gemini-3-flash-preview'), { thinkingLevel: 'minimal' });
+  assert.deepEqual(getFastThinkingConfig('gemini-3.6-flash'), { thinkingLevel: 'minimal' });
+  assert.deepEqual(getFastThinkingConfig('gemini-3.8-flash'), { thinkingLevel: 'low' });
+  assert.deepEqual(getFastThinkingConfig('gemini-flash-latest'), { thinkingLevel: 'low' });
+  assert.deepEqual(getFastThinkingConfig('gemini-4-hydrogen'), { thinkingLevel: 'low' });
   assert.deepEqual(getFastThinkingConfig('gemini-2.5-flash'), { thinkingBudget: 0 });
   assert.deepEqual(getFastThinkingConfig('gemini-3-pro-preview'), { thinkingLevel: 'low' });
   assert.deepEqual(getFastThinkingConfig('gemma-4-26b-a4b-it'), { thinkingLevel: 'minimal' });
   assert.deepEqual(getFastThinkingConfig('gemma-4-31b-it'), { thinkingLevel: 'minimal' });
+});
+
+test('prioritizes Flash-Lite and low-latency Flash models for fast endpoints', () => {
+  assert.deepEqual(getFastModelCandidates(DEFAULT_GEMINI_MODEL_LIST, 4), [
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-3-flash-preview',
+    'gemini-3.6-flash'
+  ]);
+  assert.deepEqual(
+    getFastModelCandidates(['gemma-4-31b-it', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'], 3),
+    ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemma-4-31b-it']
+  );
 });
 
 test('locks Danish and English chat replies exclusively to the selected language', () => {
