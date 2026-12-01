@@ -7,19 +7,26 @@ const BARE_URL = /https?:\/\/\S+/gi;
 const MARKUP = /[*_`#~]+/g;
 const PICTOGRAPHS = /[\p{Extended_Pictographic}\uFE0F\u200D]/gu;
 const ENGLISH_UI_LABELS = /(^|\n)\s*(?:Corrected|More natural|Виправлено|Розмовніше)\s*:\s*/giu;
+const CYRILLIC_CHAR = /[\u0400-\u04FF]/;
+const PAREN_CYRILLIC = /\s*\([^()\n]*[\u0400-\u04FF][^()\n]*\)/g;
 
 export const SPEECH_PLAYBACK_SPEEDS = [1, 0.7, 0.5] as const;
 export const PHRASE_PLAYBACK_SPEEDS = SPEECH_PLAYBACK_SPEEDS;
 
 /**
  * Strips formatting that would otherwise be read aloud as characters:
- * asterisks, backticks, code fences, emoji, raw URLs, and non-target correction labels.
+ * asterisks, backticks, code fences, emoji, raw URLs, Ukrainian helper glosses,
+ * and non-target correction labels.
  */
 export function toSpeechText(input: string, language?: 'da' | 'en'): string {
   const withoutUiLabels =
     language === 'en' ? input.replace(ENGLISH_UI_LABELS, '$1') : input;
+  const withoutCyrillicGlosses = withoutUiLabels.replace(PAREN_CYRILLIC, '');
+  const lines = withoutCyrillicGlosses.split(/\r?\n/);
+  const targetLines = lines.filter((line) => line.trim() && !CYRILLIC_CHAR.test(line));
+  const speechBody = targetLines.length > 0 ? targetLines.join('\n') : withoutCyrillicGlosses;
 
-  return withoutUiLabels
+  return speechBody
     .replace(CODE_FENCE, ' ')
     .replace(MARKDOWN_LINK, '$1')
     .replace(BARE_URL, ' ')

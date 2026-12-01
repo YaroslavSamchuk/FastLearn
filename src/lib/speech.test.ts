@@ -42,4 +42,8 @@ test('strips non-target and UI correction labels from English speech text', () =
     toSpeechText('Se her https://example.com/test mere.', 'da'),
     'Se her mere.'
   );
+  assert.equal(
+    toSpeechText('«slappe af» означає розслаблятися.\n\nDet er godt at slappe af (відпочити).', 'da'),
+    'Det er godt at slappe af.'
+  );
 });
