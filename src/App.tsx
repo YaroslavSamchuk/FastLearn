@@ -33,6 +33,7 @@ import { SelectionProvider, useWordSelection } from './context/SelectionContext.
 import { useAudio } from './hooks/useAudio.ts';
 import { useToast } from './hooks/useToast.ts';
 import { haptic } from './utils/haptics.ts';
+import { parseAssistantMessage } from './utils/messageSections.ts';
 import {
   ApiError,
   checkHealth,
@@ -841,7 +842,14 @@ const AppContent: React.FC = () => {
       });
 
       const assistantMessage = createAssistantMessage(chatId, result.text, result.sources);
-      preloadAssistantAudio(result.text, user.id, currentLanguage, currentVoice, currentSpeeds);
+      const { reply: cleanReply } = parseAssistantMessage(result.text);
+      preloadAssistantAudio(
+        cleanReply || result.text,
+        user.id,
+        currentLanguage,
+        currentVoice,
+        currentSpeeds
+      );
       setData((previous) => ({
         ...previous,
         messages: {

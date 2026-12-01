@@ -70,27 +70,32 @@ test('prioritizes Flash-Lite and low-latency Flash models for fast endpoints', (
 test('locks practice to the selected language with strict i+1 calibration and help escape hatch', () => {
   const daInstruction = getChatLanguageInstruction('da');
   assert.match(daInstruction, /strictly in Danish/);
-  assert.match(daInstruction, /STRICT i\+1 CEILING \(NEVER i\+2 or i\+3\)/);
+  assert.match(daInstruction, /STRICT i\+1 WORDING CEILING \(NEVER i\+2 or i\+3\)/);
+  assert.match(daInstruction, /INTERESTING, SUBSTANCE-FIRST FRIEND/);
   assert.match(daInstruction, /HELP ESCAPE HATCH/);
   assert.match(daInstruction, /do NOT chat in Ukrainian/);
   assert.match(lockLatestUserMessage('Привіт', 'da'), /LATEST USER MESSAGE:\nПривіт$/);
   assert.match(BASE_PROMPTS.da, /Hold samtalen på dansk som standard/);
+  assert.match(BASE_PROMPTS.da, /PERSONLIGHED, DYBDE OG AKTIV RESEARCH/);
   assert.match(BASE_PROMPTS.da, /NIVEAUKALIBRERING \(i \+ 1 — ALDRIG i \+ 2 \/ i \+ 3\)/);
   assert.match(BASE_PROMPTS.da, /Rettet:/);
+  assert.match(BASE_PROMPTS.da, /Forklaring:/);
   assert.match(BASE_PROMPTS.da, /Mere naturligt:/);
   assert.doesNotMatch(BASE_PROMPTS.da, /Svar normalt på dansk|Виправлено:|Розмовніше:/);
 
   const enInstruction = getChatLanguageInstruction('en');
   assert.match(enInstruction, /strictly in English/);
-  assert.match(enInstruction, /STRICT i\+1 CEILING/);
+  assert.match(enInstruction, /STRICT i\+1 WORDING CEILING/);
   assert.match(BASE_PROMPTS.en, /Keep conversation in English by default/);
+  assert.match(BASE_PROMPTS.en, /PERSONALITY, DEPTH & PROACTIVE RESEARCH/);
   assert.match(BASE_PROMPTS.en, /LEVEL CALIBRATION \(i \+ 1 — NEVER i \+ 2 \/ i \+ 3\)/);
   assert.match(BASE_PROMPTS.en, /Corrected:/);
+  assert.match(BASE_PROMPTS.en, /Why:/);
   assert.match(BASE_PROMPTS.en, /More natural:/);
   assert.doesNotMatch(BASE_PROMPTS.en, /Normally answer in English|Виправлено:|Розмовніше:/);
 });
 
-test('builds i+1 adaptive coaching, level-tracking memory, and simplified search synthesis prompts', () => {
+test('builds i+1 adaptive coaching, level-tracking memory, and proactive search synthesis prompts', () => {
   const daPrompt = buildSystemPrompt(
     'da',
     { global: ['Працює інженером'], da: ['Рівень A2'] },
@@ -103,11 +108,12 @@ test('builds i+1 adaptive coaching, level-tracking memory, and simplified search
   assert.match(daPrompt, /Орієнтовний рівень: A2/);
   assert.match(daPrompt, /web_search/);
   assert.match(daPrompt, /media_search/);
-  assert.match(daPrompt, /calibrated strictly to the learner's i\+1 level/);
+  assert.match(daPrompt, /Search PROACTIVELY/);
+  assert.match(daPrompt, /calibrated strictly to the learner's i\+1 wording level/);
   assert.match(daPrompt, /NIVEAUKALIBRERING/);
-  assert.match(buildPrimingAcknowledgement('da'), /samtalen på dansk/);
+  assert.match(buildPrimingAcknowledgement('da'), /ven på dansk/);
   assert.match(buildPrimingAcknowledgement('da'), /i\+1/);
-  assert.match(buildPrimingAcknowledgement('en'), /conversation in English/);
+  assert.match(buildPrimingAcknowledgement('en'), /friend in English/);
   assert.match(buildPrimingAcknowledgement('en'), /i\+1/);
 });
 
