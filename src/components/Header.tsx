@@ -85,14 +85,12 @@ export const Header: React.FC<HeaderProps> = ({
 
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <div
-              className={`shrink-0 items-center gap-2 ${
+              className={`shrink-0 items-center ${
                 isEditingTitle ? 'hidden sm:flex' : 'flex'
               }`}
+              title="FastLearn"
             >
               <BrandMark className="h-4 w-4" />
-              <span className="text-[15px] font-semibold text-[#1c1917] dark:text-[#efede8]">
-                FastLearn
-              </span>
             </div>
 
             <span
