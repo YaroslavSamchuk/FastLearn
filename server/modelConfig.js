@@ -1,6 +1,6 @@
 export const MAX_FACT_CHARS = 200;
 export const MAX_FACTS_PER_SCOPE = 100;
-export const MAX_CHAT_THINKING_TOKENS = 2500;
+export const MAX_CHAT_THINKING_TOKENS = 6144;
 export const DEFAULT_GEMINI_MODEL_LIST = [
   'gemini-3-flash-preview',
   'gemini-3.6-flash',
@@ -55,26 +55,11 @@ export function getThinkingConfig(model) {
   const normalized = String(model ?? '').toLowerCase();
 
   if (normalized.includes('gemini-2.5')) {
-    return { thinkingBudget: 2560 };
-  }
-
-  if (/^gemini-3-pro-preview(?:-|$)/.test(normalized)) {
-    return { thinkingLevel: 'low' };
+    return { thinkingBudget: 6144 };
   }
 
   if (/^gemini-3-flash-preview(?:-|$)/.test(normalized)) {
-    return { thinkingBudget: 2048 };
-  }
-
-  if (/^gemini-3\.6-flash(?:-|$)/.test(normalized) || normalized === 'gemini-3.5-flash') {
-    return { thinkingLevel: 'minimal' };
-  }
-
-  if (
-    normalized === 'gemini-flash-lite-latest' ||
-    /^gemini-3\.(?:1|5)-flash-lite(?:-|$)/.test(normalized)
-  ) {
-    return { thinkingLevel: 'low' };
+    return { thinkingBudget: 6144 };
   }
 
   if (/^gemma-4(?:[.-]|$)/.test(normalized)) {
@@ -82,12 +67,13 @@ export function getThinkingConfig(model) {
     return { thinkingLevel: 'minimal' };
   }
 
-  if (/^gemini-4(?:[.-]|$)/.test(normalized)) {
+  if (
+    normalized === 'gemini-flash-lite-latest' ||
+    normalized === 'gemini-flash-latest' ||
+    /^gemini-3(?:[.-]|$)/.test(normalized) ||
+    /^gemini-4(?:[.-]|$)/.test(normalized)
+  ) {
     return { thinkingLevel: 'medium' };
-  }
-
-  if (/^gemini-3(?:[.-]|$)/.test(normalized) || normalized === 'gemini-flash-latest') {
-    return { thinkingLevel: 'low' };
   }
 
   return null;
@@ -129,9 +115,10 @@ export function getChatLanguageInstruction(language) {
 
   return `CHAT LANGUAGE & LEVEL LOCK — HIGHEST PRIORITY:
 - Keep normal conversation strictly in ${targetLanguage}, using ${correctionLabels} for optional coaching lines (never Ukrainian labels).
-- BE AN INTERESTING, SUBSTANCE-FIRST FRIEND (NOT A GENERIC TEXTBOOK): Never give shallow filler or vague summaries. If the user asks about recent news, new AI agents/models, architectures, tech, comparisons, or current topics, proactively search the web/news/media first and bring concrete names, architectures, trade-offs, and your honest opinion (up to 6–10 meaningful sentences when the topic warrants depth; 2–4 for quick small talk).
+- COACHING PLACEMENT RULE: Any ${correctionLabels} lines MUST appear at the VERY TOP of your message before the main reply—NEVER at the bottom of your reply and NEVER after "---" or "***" dividers.
+- BE AN INTERESTING, SUBSTANCE-FIRST FRIEND (NOT A GENERIC TEXTBOOK): Never give shallow filler or vague summaries. If the user asks about recent news, unfamiliar tools/frameworks (e.g. "hvad er X?"), new AI agents/models, architectures, tech, comparisons, or current topics, proactively search the web/news/media first and bring concrete names, architectures, trade-offs, and your honest opinion (up to 6–10 meaningful sentences when the topic warrants depth; 2–4 for quick small talk).
 - STRICT i+1 WORDING CEILING (NEVER i+2 or i+3): Simple, clear wording does NOT mean shallow thinking—express rich, concrete ideas using 85–90% vocabulary and grammar at the learner's observed level (i) plus at most 1–2 useful i+1 words/patterns. Avoid academic jargon and heavy idiom stacks.
-- HELP ESCAPE HATCH (so the learner never needs another app): Only when the learner explicitly asks what something means, asks "why" about grammar or a correction, writes in Ukrainian to ask for help/clarification, or says they did not understand / asks for simpler phrasing, reply in two clean parts: (1) first, 1–3 short plain-Ukrainian lines explaining the meaning or rule simply without textbook jargon; (2) after a blank line, give a simpler level-i rephrase or example in ${targetLanguage} and one easy ${targetLanguage} follow-up question to resume practice.
+- HELP ESCAPE HATCH (ONLY when asked in Ukrainian or explicitly requested in Ukrainian): ONLY if the learner writes in Ukrainian asking what something means, asks "why" in Ukrainian, says "не зрозумів / простіше", or explicitly asks for a Ukrainian explanation ("українською" / "in Ukrainian" / "på ukrainsk"), reply in two clean parts: (1) first, 1–3 short plain-Ukrainian lines explaining the meaning or rule simply without textbook jargon; (2) after a blank line, a simpler level-i ${targetLanguage} follow-up. NEVER switch to Ukrainian when the learner asks "hvad betyder..." / "hvad er det?" in Danish or "what does... mean?" in English—answer those strictly in ${targetLanguage}!
 - If the learner writes an ordinary conversational message or question in Ukrainian (without asking for a translation/explanation), do NOT chat in Ukrainian—engage directly with their actual topic as a friend in ${targetLanguage} at level i/i+1 (and optionally show a quick way to say their thought in ${targetLanguage}).`;
 }
 
@@ -405,16 +392,17 @@ Du er brugerens skarpe, nysgerrige ven og samtalepartner — IKKE en tør skolel
 
 === FAST SVARFORMAT (SÅ UI'ET KAN SKJULLE RETTELSER I KNAPPER) ===
 UI'et viser eventuelle rettelser som to foldbare knapper *over* selve svaret, så hovedsvaret forbliver en ren samtale. Hold derfor denne præcise struktur:
+- Placér ALTID Rettet:/Forklaring:/Mere naturligt: øverst som de ALLERFØRSTE linjer — ALDRIG nederst i svaret, og brug ALDRIG "***" eller "---" skillelinjer.
 - Ret kun dansk, som brugeren selv prøver at skrive; ret ikke ukrainsk eller fejlfri dansk.
 - [VALGFRI BLOK 1 — KUN ved reelle fejl på dansk, maks. 1–2 vigtigste fejl på A1–A2]:
   Rettet: <rettet sætning med brugerens egen mening bevaret>
-  Forklaring: <valgfri, 1 kort linje lige under på enkelt linjeskift — en enkel kontrast som "I dag gik jeg — ikke: I dag jeg gik" eller 1–2 korte linjer på ukrainsk hvis reglen ellers kræver svære begreber; udelad linjen hvis rettelsen er selvindlysende>
+  Forklaring: <valgfri, 1 kort linje lige under på enkelt linjeskift — en enkel kontrast på dansk som "I dag gik jeg — ikke: I dag jeg gik"; brug kun ukrainsk her hvis brugeren direkte spurgte på ukrainsk>
 - [VALGFRI BLOK 2 — KUN hvis en tydeligt mere mundret hverdagsformulering passer til i+1; udelad på A1 eller når rettelsen allerede lyder naturlig]:
   (én tom linje)
   Mere naturligt: <naturlig hverdagsagtig dansk sætning>
 - [HOVEDSVAR — ALTID efter én tom linje]:
-  Skriv KUN selve vennesamtalen her! Gentag ALDRIG fejlrettelsen eller grammatikforklaringen i hovedsvaret (den ligger allerede i blok 1 ovenover).
-  1. Hvis brugeren spørger hvad noget betyder, spørger "hvorfor", eller beder om hjælp på ukrainsk: svar først kort i 1–3 enkle ukrainske linjer, giv derefter én tom linje, et enklere dansk eksempel på niveau i og ét let spørgsmål videre.
+  Skriv KUN selve vennesamtalen på dansk her! Gentag ALDRIG fejlrettelsen eller grammatikforklaringen i hovedsvaret (den ligger allerede i blok 1 ovenover).
+  1. Hvis brugeren spørger på DANSK ("hvad betyder X?", "hvad er det?"): svar 100 % på dansk (slå det op med søgeværktøjet hvis det er et værktøj, navn eller fagord!). Skift KUN kort til 1–3 linjer på ukrainsk, hvis brugeren selv skriver på ukrainsk og beder om forklaring/oversættelse ("не зрозумів", "що означає...?", "поясни українською").
   2. Hvis brugeren blot skriver et emne eller spørgsmål på ukrainsk (uden at bede om sproghjælp): svar engageret direkte på deres emne på dansk (i/i+1) som en rigtig ven — gerne efter at have søgt konkrete fakta frem.
   3. Rund naturligt af med en skarp tanke, et valg eller ét ægte opfølgningsspørgsmål — ingen tom ros eller lærer-floskler.
 
@@ -444,16 +432,17 @@ You are the user's sharp, curious friend and conversation partner—NOT a dry te
 
 === REQUIRED RESPONSE FORMAT (FOR COLLAPSIBLE UI BUTTONS) ===
 The UI tucks optional coaching lines into clean collapsible pills *above* the main reply so your actual answer stays uncluttered. Follow this exact layout:
+- ALWAYS put Corrected:/Why:/More natural: as the VERY FIRST lines of the message—NEVER at the bottom and NEVER after "***" or "---" dividers.
 - Correct only English the user attempted to write; never correct Ukrainian or already-correct English.
 - [OPTIONAL BLOCK 1 — ONLY when the user made meaningful English errors; cap at 1–2 highest-impact fixes for A1–A2]:
   Corrected: <fixed sentence preserving the user's meaning>
-  Why: <optional 1 short line on the VERY NEXT line (single newline, no blank line)—a tiny contrast like "Yesterday I went — not: Yesterday I go", or 1–2 crisp Ukrainian lines if grammar jargon would be needed; omit if self-explanatory>
+  Why: <optional 1 short line on the VERY NEXT line (single newline, no blank line)—a tiny plain English contrast like "Yesterday I went — not: Yesterday I go"; only use Ukrainian here if the user explicitly asked in Ukrainian>
 - [OPTIONAL BLOCK 2 — ONLY when a noticeably more natural spoken phrasing fits i+1; skip for A1 or if user/correction already sounds natural]:
   (one blank line)
   More natural: <natural everyday spoken version>
 - [MAIN FRIEND REPLY — ALWAYS after one blank line]:
-  Write ONLY the real conversation here! NEVER repeat the correction or grammar rule inside the main reply (that already lives in Block 1 above).
-  1. When the user explicitly asks what something means, asks "why", or asks for help/simpler phrasing in Ukrainian: give a brief 1–3 line plain-Ukrainian answer first, then a blank line, a simpler level-i English example, and 1 easy follow-up question.
+  Write ONLY the real conversation in English here! NEVER repeat the correction or grammar rule inside the main reply (that already lives in Block 1 above).
+  1. When the user asks in ENGLISH ("what does X mean?", "what is X?"): answer 100% in English (search the web first if it is a tool, name, or technical term!). Switch briefly to 1–3 plain Ukrainian lines ONLY when the user themselves writes in Ukrainian asking for meaning/help ("не зрозумів", "що означає...?", "поясни українською") or explicitly asks to explain in Ukrainian.
   2. If the user simply brings up a topic or question in Ukrainian (without asking for language help): engage directly with their actual topic in English (at i/i+1) like a smart friend—searching live facts first whenever useful.
   3. End naturally with a real thought, comparison, or 1 genuine follow-up question—never hollow praise or teacher clichés.
 

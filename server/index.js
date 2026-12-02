@@ -45,8 +45,8 @@ dotenv.config();
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
 const MAX_MESSAGES = MAX_CHAT_HISTORY_MESSAGES;
-const MAX_MESSAGE_CHARS = 4_000;
-const MAX_TOTAL_CHARS = 18_000;
+const MAX_MESSAGE_CHARS = 6_000;
+const MAX_TOTAL_CHARS = 42_000;
 const MAX_TTS_CHARS = 1_200;
 
 app.use(cors());
@@ -195,6 +195,9 @@ function parseMessages(value) {
   let total = recent.reduce((sum, message) => sum + message.content.length, 0);
   while (total > MAX_TOTAL_CHARS && recent.length > 1) {
     total -= recent.shift().content.length;
+  }
+  while (recent.length > 1 && recent[0]?.role === 'assistant') {
+    recent.shift();
   }
 
   return compactMessagesSources(recent);

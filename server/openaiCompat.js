@@ -63,7 +63,7 @@ export function getOpenAIReasoningParams(providerId, model, mode = 'chat') {
     (normalizedProvider === 'groq' || normalizedProvider === 'cerebras') &&
     (normalizedModel.includes('gpt-oss') || normalizedModel.includes('qwen3'))
   ) {
-    return { reasoning_effort: 'low' };
+    return { reasoning_effort: mode === 'fast' ? 'low' : 'medium' };
   }
 
   return {};
@@ -335,7 +335,7 @@ export async function runOpenAIChatCompletion({
   searchConfig = {},
   turnBudget,
   decisionApiKey = '',
-  deadline = Date.now() + 30_000,
+  deadline = Date.now() + 60_000,
   signal,
   fetchImpl = fetch,
   onMemoryTool,
@@ -375,7 +375,7 @@ export async function runOpenAIChatCompletion({
             const allowToolsThisRound = toolsEnabled && round < 4;
             const timeoutMs = Math.max(
               3_500,
-              Math.min(round === 0 ? 12_000 : 20_000, deadline - Date.now())
+              Math.min(round === 0 ? 22_000 : 28_000, deadline - Date.now())
             );
 
             const body = {

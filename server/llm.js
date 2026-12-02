@@ -169,7 +169,7 @@ export async function streamChatCompletion({
 
   let success = false;
   let lastError = null;
-  const deadline = Date.now() + 65_000;
+  const deadline = Date.now() + 75_000;
 
   if (requestKeys.length > 0) {
     for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
@@ -213,7 +213,7 @@ export async function streamChatCompletion({
           };
 
           const roundController = new AbortController();
-          const roundTimeoutMs = Math.max(3_500, Math.min(round === 0 ? 12_000 : 20_000, deadline - Date.now()));
+          const roundTimeoutMs = Math.max(3_500, Math.min(round === 0 ? 22_000 : 28_000, deadline - Date.now()));
           const roundTimer = setTimeout(() => roundController.abort(), roundTimeoutMs);
           let res;
           try {

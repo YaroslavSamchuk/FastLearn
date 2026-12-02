@@ -11,7 +11,7 @@ import {
   UserMemories
 } from './types.ts';
 import { Header } from './components/Header.tsx';
-import { compactMessagesSources } from '../server/historyCompactor.js';
+import { MAX_CHAT_HISTORY_MESSAGES, compactMessagesSources } from '../server/historyCompactor.js';
 import { ChatStream } from './components/ChatStream.tsx';
 import {
   createInitialWaitingState,
@@ -727,16 +727,18 @@ const AppContent: React.FC = () => {
     setStreamingChatId(chatId);
 
     const userMessage = createUserMessage(chatId, text, user.id);
-    const history = [...(data.messages[chatId] ?? []), userMessage]
-      .slice(-15)
-      .map((message) => ({
-        role: message.role,
-        content: message.content,
-        createdAt: message.createdAt,
-        ...(message.role === 'assistant' && message.sources && message.sources.length > 0
-          ? { sources: message.sources }
-          : {})
-      }));
+    const history = compactMessagesSources(
+      [...(data.messages[chatId] ?? []), userMessage]
+        .slice(-MAX_CHAT_HISTORY_MESSAGES)
+        .map((message) => ({
+          role: message.role,
+          content: message.content,
+          createdAt: message.createdAt,
+          ...(message.role === 'assistant' && message.sources && message.sources.length > 0
+            ? { sources: message.sources }
+            : {})
+        }))
+    );
     const isFirstMessage = (data.messages[chatId]?.length ?? 0) === 0;
     const now = new Date().toISOString();
     const optimisticTitle = text.slice(0, 36).trim();

@@ -4,7 +4,10 @@ import { extractSiteHost } from './searchRouter.js';
 
 export const MAX_COMPACT_SOURCES = 15;
 export const DETAILED_ASSISTANT_TURNS = 2;
-export const MAX_CHAT_HISTORY_MESSAGES = 15;
+export const MAX_CHAT_HISTORY_MESSAGES = 21;
+export const MAX_CONTEXT_SOURCES_RECENT = 8;
+export const MAX_CONTEXT_SOURCES_OLDER = 5;
+export const MAX_SOURCE_HISTORY_TURNS = 5;
 
 export function sanitizeTimeZone(timeZone) {
   if (typeof timeZone !== 'string') return 'UTC';
@@ -75,7 +78,10 @@ export function buildChatContextTurns(
     nowIso = new Date().toISOString()
   } = {}
 ) {
-  const windowMessages = Array.isArray(messages) ? messages.slice(-maxMessages) : [];
+  let windowMessages = Array.isArray(messages) ? messages.slice(-maxMessages) : [];
+  while (windowMessages.length > 1 && windowMessages[0]?.role === 'assistant') {
+    windowMessages = windowMessages.slice(1);
+  }
   let assistantSeenFromEnd = 0;
   const assistantAges = new Array(windowMessages.length).fill(0);
   for (let i = windowMessages.length - 1; i >= 0; i -= 1) {
@@ -274,8 +280,11 @@ export function compactMessagesSources(messages, keepDetailedTurns = DETAILED_AS
  */
 export function formatAssistantContextWithSources(content, sources, assistantAgeFromEnd) {
   if (!Array.isArray(sources) || sources.length === 0) return content;
+  if (assistantAgeFromEnd > MAX_SOURCE_HISTORY_TURNS) return content;
+
   const compactOnly = assistantAgeFromEnd > DETAILED_ASSISTANT_TURNS;
-  const cleaned = sanitizeMessageSources(sources, { compactOnly });
+  const maxItems = compactOnly ? MAX_CONTEXT_SOURCES_OLDER : MAX_CONTEXT_SOURCES_RECENT;
+  const cleaned = sanitizeMessageSources(sources, { compactOnly, maxItems });
   if (cleaned.length === 0) return content;
 
   if (compactOnly) {
@@ -289,13 +298,13 @@ export function formatAssistantContextWithSources(content, sources, assistantAge
   return `${content}\n\n[Checked sources: ${summary}]`;
 }
 
-function compactResultArray(items, limit = 6) {
+function compactResultArray(items, limit = 4) {
   if (!Array.isArray(items)) return undefined;
   return items.slice(0, limit).map((item) => ({
     site: cleanText(item?.site, 48) || extractSiteHost(item?.url),
     title: cleanText(item?.title, 80),
     ...(item?.url ? { url: cleanText(item.url, 200) } : {}),
-    ...(item?.snippet ? { snippet: cleanText(item.snippet, 120) } : {})
+    ...(item?.snippet ? { snippet: cleanText(item.snippet, 90) } : {})
   }));
 }
 
@@ -310,20 +319,20 @@ export function compactEarlierRoundToolResult(result) {
   const summary = {
     compacted: true,
     ok: Boolean(result.ok),
-    ...(result.query ? { query: cleanText(result.query, 160) } : {}),
+    ...(result.query ? { query: cleanText(result.query, 140) } : {}),
     ...(result.title ? { title: cleanText(result.title, 80) } : {}),
     ...(result.site ? { site: cleanText(result.site, 48) } : {}),
     ...(result.url ? { url: cleanText(result.url, 200) } : {}),
     ...(result.budget_remaining ? { budget_remaining: result.budget_remaining } : {})
   };
 
-  if (Array.isArray(result.results)) summary.results = compactResultArray(result.results, 6);
+  if (Array.isArray(result.results)) summary.results = compactResultArray(result.results, 4);
   if (Array.isArray(result.wikipedia)) summary.wikipedia = compactResultArray(result.wikipedia, 3);
   if (Array.isArray(result.wikidata)) summary.wikidata = compactResultArray(result.wikidata, 2);
   if (result.web?.results) summary.web_results = compactResultArray(result.web.results, 4);
   if (result.news?.results) summary.news_results = compactResultArray(result.news.results, 3);
   if (typeof result.content === 'string' && result.content) {
-    summary.excerpt = cleanText(result.content, 200);
+    summary.excerpt = cleanText(result.content, 120);
   }
   return summary;
 }

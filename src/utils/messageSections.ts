@@ -16,6 +16,7 @@ export interface ParsedAssistantMessage {
 const CORRECTION_LABELS = 'Rettet|Corrected|Виправлено';
 const EXPLANATION_LABELS = 'Forklaring|Why|Note|Tip|Пояснення';
 const NATURAL_LABELS = 'Mere naturligt|More natural|Розмовніше';
+const DIVIDER_LINE = /^(?:\*{3,}|-{3,}|_{3,})$/;
 
 function matchLabeledLine(line: string, labels: string): string | null {
   const cleaned = line.trim().replace(/^(?:[-*•]\s+)/, '');
@@ -46,28 +47,21 @@ function isCoachingLine(line: string, hasCorrection: boolean): boolean {
   return false;
 }
 
-/**
- * Splits leading coaching headers (`Rettet:` / `Corrected:` + optional `Forklaring:` / `Why:`,
- * and `Mere naturligt:` / `More natural:`) from the main conversational reply so the UI can
- * render them as collapsible cards above the message without cluttering the conversation.
- */
-export function parseAssistantMessage(content: string): ParsedAssistantMessage {
-  if (!content) {
-    return { correction: null, natural: null, reply: '' };
-  }
-
-  const lines = content.split(/\r?\n/);
+function parseCoachingBlock(lines: string[], startIndex: number): {
+  correction: AssistantCoachingSection | null;
+  natural: AssistantCoachingSection | null;
+  endIndex: number;
+} {
   const correctionLines: string[] = [];
   const explanationLines: string[] = [];
   const naturalLines: string[] = [];
 
   let mode: 'start' | 'correction' | 'explanation' | 'natural' = 'start';
-  let replyStartIndex = -1;
-  let index = 0;
+  let index = startIndex;
+  let endIndex = startIndex;
 
   while (index < lines.length) {
-    const line = lines[index];
-    const trimmed = line.trim();
+    const trimmed = lines[index].trim();
 
     if (!trimmed) {
       if (mode === 'start') {
@@ -75,12 +69,15 @@ export function parseAssistantMessage(content: string): ParsedAssistantMessage {
         continue;
       }
       const nextIdx = nextNonEmptyIndex(lines, index + 1);
-      if (nextIdx < 0) break;
+      if (nextIdx < 0) {
+        endIndex = lines.length;
+        break;
+      }
       if (isCoachingLine(lines[nextIdx], correctionLines.length > 0)) {
         index = nextIdx;
         continue;
       }
-      replyStartIndex = nextIdx;
+      endIndex = nextIdx;
       break;
     }
 
@@ -89,6 +86,7 @@ export function parseAssistantMessage(content: string): ParsedAssistantMessage {
       mode = 'correction';
       if (corrMatch) correctionLines.push(corrMatch);
       index += 1;
+      endIndex = index;
       continue;
     }
 
@@ -98,6 +96,7 @@ export function parseAssistantMessage(content: string): ParsedAssistantMessage {
         mode = 'explanation';
         if (explMatch) explanationLines.push(explMatch);
         index += 1;
+        endIndex = index;
         continue;
       }
     }
@@ -107,17 +106,17 @@ export function parseAssistantMessage(content: string): ParsedAssistantMessage {
       mode = 'natural';
       if (natMatch) naturalLines.push(natMatch);
       index += 1;
+      endIndex = index;
       continue;
     }
 
-    replyStartIndex = index;
+    endIndex = index;
     break;
   }
 
   const correctionText = correctionLines.join('\n').trim();
   const explanationText = explanationLines.join('\n').trim();
   const naturalText = naturalLines.join('\n').trim();
-  const reply = replyStartIndex >= 0 ? lines.slice(replyStartIndex).join('\n').trim() : '';
 
   const correction: AssistantCoachingSection | null = correctionText
     ? {
@@ -136,9 +135,69 @@ export function parseAssistantMessage(content: string): ParsedAssistantMessage {
       }
     : null;
 
-  if (!correction && !natural && !reply) {
-    return { correction: null, natural: null, reply: content };
+  return { correction, natural, endIndex };
+}
+
+function stripTrailingDividers(lines: string[]): string {
+  let end = lines.length;
+  while (end > 0) {
+    const trimmed = lines[end - 1].trim();
+    if (!trimmed || DIVIDER_LINE.test(trimmed)) {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(0, end).join('\n').trim();
+}
+
+/**
+ * Splits coaching headers (`Rettet:` / `Corrected:` + optional `Forklaring:` / `Why:`,
+ * and `Mere naturligt:` / `More natural:`) from the main conversational reply, handling both
+ * standard top-placed blocks and fallback trailing blocks after a divider (`***` / `---`).
+ */
+export function parseAssistantMessage(content: string): ParsedAssistantMessage {
+  if (!content) {
+    return { correction: null, natural: null, reply: '' };
   }
 
-  return { correction, natural, reply };
+  const lines = content.split(/\r?\n/);
+  const leading = parseCoachingBlock(lines, 0);
+
+  if (leading.correction || leading.natural) {
+    const reply =
+      leading.endIndex < lines.length ? lines.slice(leading.endIndex).join('\n').trim() : '';
+    return {
+      correction: leading.correction,
+      natural: leading.natural,
+      reply
+    };
+  }
+
+  // Fallback: if a model appended coaching headers at the very end (optionally after *** / ---),
+  // lift them only when every remaining non-empty line from that block to EOF is coaching.
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (
+      matchLabeledLine(trimmed, CORRECTION_LABELS) === null &&
+      matchLabeledLine(trimmed, NATURAL_LABELS) === null
+    ) {
+      continue;
+    }
+
+    const trailing = parseCoachingBlock(lines, i);
+    const hasTrailingNonEmpty =
+      trailing.endIndex < lines.length &&
+      lines.slice(trailing.endIndex).some((line) => line.trim() !== '');
+
+    if (!hasTrailingNonEmpty && (trailing.correction || trailing.natural)) {
+      return {
+        correction: trailing.correction,
+        natural: trailing.natural,
+        reply: stripTrailingDividers(lines.slice(0, i))
+      };
+    }
+  }
+
+  return { correction: null, natural: null, reply: content };
 }

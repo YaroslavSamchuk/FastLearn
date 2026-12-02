@@ -1,6 +1,9 @@
 export const MAX_COMPACT_SOURCES: number;
 export const DETAILED_ASSISTANT_TURNS: number;
 export const MAX_CHAT_HISTORY_MESSAGES: number;
+export const MAX_CONTEXT_SOURCES_RECENT: number;
+export const MAX_CONTEXT_SOURCES_OLDER: number;
+export const MAX_SOURCE_HISTORY_TURNS: number;
 
 export interface CompactSource {
   site: string;

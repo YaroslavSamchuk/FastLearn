@@ -222,9 +222,9 @@ export class MongoDatabase extends DurableObject<Env> {
 const DEFAULT_MODELS = [...DEFAULT_GEMINI_MODEL_LIST];
 
 const MAX_MESSAGES = MAX_CHAT_HISTORY_MESSAGES;
-const MAX_MESSAGE_CHARS = 4_000;
-const MAX_TOTAL_CHARS = 18_000;
-const MAX_BODY_CHARS = 64_000;
+const MAX_MESSAGE_CHARS = 6_000;
+const MAX_TOTAL_CHARS = 42_000;
+const MAX_BODY_CHARS = 160_000;
 const MAX_MEMORY_ITEMS = MAX_FACTS_PER_SCOPE;
 const MAX_MEMORY_CHARS = 220;
 const MAX_TTS_CHARS = 1_200;
@@ -608,6 +608,9 @@ function parseMessages(value: unknown): ClientMessage[] {
     const removed = recent.shift();
     total -= removed?.content.length ?? 0;
   }
+  while (recent.length > 1 && recent[0]?.role === 'assistant') {
+    recent.shift();
+  }
 
   return compactMessagesSources(recent);
 }
@@ -748,7 +751,7 @@ async function generateReply(
   const searchApiKey = (env.SEARXNG_API_KEY ?? '').trim();
   const searchCoordinator = createDurableSearchCoordinator(env);
   const turnBudget = createTurnSearchBudget();
-  const deadline = Date.now() + 55_000;
+  const deadline = Date.now() + 75_000;
   let lastError = 'No model responded';
 
   if (keys.length > 0) {
@@ -788,7 +791,7 @@ async function generateReply(
                 }
               })
             },
-            round === 0 ? 12_000 : 20_000,
+            round === 0 ? 22_000 : 28_000,
             signal
           );
 

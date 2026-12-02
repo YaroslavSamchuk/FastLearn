@@ -105,8 +105,8 @@ test('compacts older tool-response turns inside activeContents while keeping the
   assert.equal(latestResult.content, 'FRESH CONTENT');
 });
 
-test('keeps 15-message history window and formats per-message date/time in requested timezone', () => {
-  const history = Array.from({ length: 19 }, (_, i) => ({
+test('keeps 21-message history window, drops orphan leading assistant turn, and formats timestamps', () => {
+  const history = Array.from({ length: 25 }, (_, i) => ({
     role: i % 2 === 0 ? 'user' : 'assistant',
     content: `Message ${i + 1}`,
     createdAt: `2026-11-27T10:${String(i).padStart(2, '0')}:00.000Z`
@@ -118,8 +118,24 @@ test('keeps 15-message history window and formats per-message date/time in reque
     lockLatestMessage: (text) => `LOCKED\n${text}`
   });
 
-  assert.equal(turns.length, 15);
+  assert.equal(turns.length, 21);
+  assert.equal(turns[0].role, 'user');
   assert.match(turns[0].parts[0].text, /^\[Fri 2026-11-27 11:04 (GMT\+1|CET)\]\nMessage 5$/);
-  assert.match(turns[14].parts[0].text, /^LOCKED\n\[Fri 2026-11-27 11:18 (GMT\+1|CET)\]\nMessage 19$/);
+  assert.match(turns[20].parts[0].text, /^LOCKED\n\[Fri 2026-11-27 11:24 (GMT\+1|CET)\]\nMessage 25$/);
   assert.equal(formatMessageTimestamp('2026-11-27T11:17:00.000Z', 'Invalid/Zone'), '[Fri 2026-11-27 11:17 UTC]');
+
+  // When an even slice leaves a leading assistant turn, strip it so history starts with user.
+  const evenSliceTurns = buildChatContextTurns(history, {
+    language: 'da',
+    timeZone: 'UTC',
+    maxMessages: 20
+  });
+  assert.equal(evenSliceTurns[0].role, 'user');
+  assert.equal(evenSliceTurns.length, 19);
+
+  // Sources older than 5 assistant replies are omitted to avoid stale source clutter.
+  assert.equal(
+    formatAssistantContextWithSources('Very old', [{ site: 'example.com', title: 'Old' }], 6),
+    'Very old'
+  );
 });

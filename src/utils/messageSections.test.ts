@@ -52,3 +52,17 @@ test('handles streaming coaching headers before main reply tokens arrive', () =>
   assert.equal(streamingHeader.natural, null);
   assert.equal(streamingHeader.reply, '');
 });
+
+test('lifts trailing coaching block after *** divider into collapsible sections', () => {
+  const parsed = parseAssistantMessage(
+    'Flama er et værktøj til Python.\n\nBruger du ofte nye frameworks?\n\n***\n\nRettet: Hvad betyder Flama, og hvad er det?\nForklaring: "Mener" bruges om personer.'
+  );
+
+  assert.equal(parsed.correction?.text, 'Hvad betyder Flama, og hvad er det?');
+  assert.equal(parsed.correction?.explanation, '"Mener" bruges om personer.');
+  assert.equal(parsed.natural, null);
+  assert.equal(
+    parsed.reply,
+    'Flama er et værktøj til Python.\n\nBruger du ofte nye frameworks?'
+  );
+});
