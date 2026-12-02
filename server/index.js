@@ -19,7 +19,12 @@ import {
 } from './historyCompactor.js';
 import { prewarmSearchServers } from './searchRouter.js';
 import { applyMemoryTool } from './memory.js';
-import { DEFAULT_GEMINI_MODELS, MAX_FACTS_PER_SCOPE } from './modelConfig.js';
+import {
+  DEFAULT_GEMINI_MODELS,
+  MAX_FACTS_PER_SCOPE,
+  getQuotaUsedInWindow,
+  normalizeServerQuota
+} from './modelConfig.js';
 import {
   cacheSpeechResult,
   synthesizeSpeech,
@@ -215,8 +220,31 @@ function parseMemories(value) {
 async function ensureWorkspace(ownerId) {
   const db = getDatabase();
   const existing = await db.collection('workspaces').findOne({ ownerId });
-  if (existing) return existing;
+  if (existing) {
+    const normalizedQuota = normalizeServerQuota(existing.quota);
+    if (normalizedQuota.reset) {
+      const nextQuota = {
+        remaining: normalizedQuota.remaining,
+        limit: normalizedQuota.limit,
+        resetAt: normalizedQuota.resetAt
+      };
+      await db.collection('workspaces').updateOne(
+        { ownerId },
+        { $set: { quota: nextQuota, updatedAt: new Date() } }
+      );
+      return { ...existing, quota: nextQuota };
+    }
+    return {
+      ...existing,
+      quota: {
+        remaining: normalizedQuota.remaining,
+        limit: normalizedQuota.limit,
+        resetAt: normalizedQuota.resetAt
+      }
+    };
+  }
 
+  const initialQuota = normalizeServerQuota(null);
   const workspace = {
     ownerId,
     theme: 'dark',
@@ -233,7 +261,11 @@ async function ensureWorkspace(ownerId) {
       da: ['Вивчає розмовну данську для повсякденного спілкування.'],
       en: ['Практикує природну англійську для роботи та подорожей.']
     },
-    quota: { remaining: 30, limit: 30, resetAt: new Date(Date.now() + 15 * 60 * 60 * 1000).toISOString() },
+    quota: {
+      remaining: initialQuota.remaining,
+      limit: initialQuota.limit,
+      resetAt: initialQuota.resetAt
+    },
     activeChatId: { da: null, en: null },
     updatedAt: new Date(),
     createdAt: new Date()
@@ -395,7 +427,6 @@ app.put('/api/workspace', requireAuth, async (req, res, next) => {
       'chats',
       'messages',
       'memories',
-      'quota',
       'activeChatId'
     ];
     const update = {};
@@ -481,6 +512,14 @@ app.post('/api/chat', requireAuth, async (req, res) => {
   const language = req.body?.language === 'en' ? 'en' : 'da';
   const timeZone = sanitizeTimeZone(req.body?.timeZone);
 
+  const workspace = await ensureWorkspace(req.user.googleSub);
+  const quota = normalizeServerQuota(workspace.quota);
+  if (quota.remaining <= 0) {
+    res.status(429).json({ error: 'Добовий ліміт повідомлень вичерпано' });
+    return;
+  }
+  const usedInWindow = getQuotaUsedInWindow(quota);
+
   if (keyRotator.totalKeys === 0 && getConfiguredOpenAITargets().length === 0) {
     res.status(503).json({ error: 'AI is not configured. Add GEMINI_API_KEYS (or GROQ_API_KEYS / OPENROUTER_API_KEYS) to .env.' });
     return;
@@ -507,6 +546,7 @@ app.post('/api/chat', requireAuth, async (req, res) => {
       language,
       timeZone,
       userMemories: memories,
+      usedInWindow,
       enableTools: true,
       onToken: (token) => send({ token }),
       onSearch: (event) => send({ search: event }),
@@ -515,8 +555,8 @@ app.post('/api/chat', requireAuth, async (req, res) => {
       },
       onStatus: (status) => send({ status }),
       onToolCall: async (name, args) => {
-        const workspace = await ensureWorkspace(req.user.googleSub);
-        const result = applyMemoryTool(parseMemories(workspace.memories), name, args);
+        const latestWorkspace = await ensureWorkspace(req.user.googleSub);
+        const result = applyMemoryTool(parseMemories(latestWorkspace.memories), name, args);
         if (result.event) {
           await getDatabase().collection('workspaces').updateOne(
             { ownerId: req.user.googleSub },
@@ -527,7 +567,17 @@ app.post('/api/chat', requireAuth, async (req, res) => {
         if (result.event) send({ memory: result.event });
         return result.result;
       },
-      onDone: () => {
+      onDone: async () => {
+        const nextQuota = {
+          remaining: Math.max(0, quota.remaining - 1),
+          limit: quota.limit,
+          resetAt: quota.resetAt
+        };
+        await getDatabase().collection('workspaces').updateOne(
+          { ownerId: req.user.googleSub },
+          { $set: { quota: nextQuota, updatedAt: new Date() } },
+          { upsert: true }
+        ).catch(() => {});
         if (closed || res.writableEnded) return;
         res.write('data: [DONE]\n\n');
         res.end();

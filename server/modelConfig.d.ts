@@ -3,6 +3,25 @@ export const MAX_FACTS_PER_SCOPE: number;
 export const MAX_CHAT_THINKING_TOKENS: number;
 export const DEFAULT_GEMINI_MODEL_LIST: string[];
 export const DEFAULT_GEMINI_MODELS: string;
+export const USER_DAILY_MESSAGE_LIMIT: number;
+export const USER_QUOTA_RESET_MS: number;
+export const CHAT_MODEL_QUOTA_TIERS: Array<{
+  name: string;
+  limit: number;
+  models: string[];
+}>;
+
+export function normalizeServerQuota(
+  rawQuota: { remaining?: number; limit?: number; resetAt?: string } | null | undefined,
+  now?: number
+): { remaining: number; limit: number; resetAt: string; reset: boolean };
+
+export function getQuotaUsedInWindow(quota: { remaining?: number; limit?: number } | null | undefined): number;
+
+export function selectChatModelsForUsage(
+  models?: string[] | string,
+  usedInWindow?: number
+): string[];
 
 export function getFastModelCandidates(models?: string[] | string, limit?: number): string[];
 

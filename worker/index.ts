@@ -17,8 +17,11 @@ import {
   buildSystemPrompt,
   getFastModelCandidates,
   getFastThinkingConfig,
+  getQuotaUsedInWindow,
   getThinkingConfig,
-  lockLatestUserMessage
+  lockLatestUserMessage,
+  normalizeServerQuota,
+  selectChatModelsForUsage
 } from '../server/modelConfig.js';
 import {
   getOpenAIProviderTargets,
@@ -498,7 +501,23 @@ async function getWorkspace(env: Env, ownerId: string): Promise<Workspace> {
     collection: 'workspaces',
     filter: { ownerId }
   });
-  if (workspace) return workspace;
+  if (workspace) {
+    const normalizedQuota = normalizeServerQuota(workspace.quota);
+    const cleanQuota = {
+      remaining: normalizedQuota.remaining,
+      limit: normalizedQuota.limit,
+      resetAt: normalizedQuota.resetAt
+    };
+    if (normalizedQuota.reset) {
+      await mongoCommand(env, {
+        operation: 'updateOne',
+        collection: 'workspaces',
+        filter: { ownerId },
+        update: { $set: { quota: cleanQuota, updatedAt: Date.now() } }
+      }).catch(() => {});
+    }
+    return { ...workspace, quota: cleanQuota };
+  }
 
   const initial = emptyWorkspace(ownerId);
   await mongoCommand(env, {
@@ -732,6 +751,7 @@ async function generateReply(
   signal: AbortSignal,
   id: string,
   ownerId: string,
+  usedInWindow: number,
   onMemory: (event: MemoryToolEvent) => void,
   onSearch: (event: { tools: string[] }) => void,
   onSources: (sources: CompactSource[]) => void,
@@ -746,7 +766,8 @@ async function generateReply(
     );
   }
 
-  const models = getModels(env);
+  const models = selectChatModelsForUsage(getModels(env), usedInWindow);
+  logEvent('chat_model_tier', { id, usedInWindow, models });
   const { systemPrompt, contextTurns, contents } = buildContents(messages, language, memories, timeZone);
   const searchServers = parseSearchServers(env.SEARXNG_URLS);
   const searchApiKey = (env.SEARXNG_API_KEY ?? '').trim();
@@ -1558,11 +1579,16 @@ async function handleChat(request: Request, env: Env, id: string, user: StoredUs
   const timeZone = sanitizeTimeZone(body.timeZone);
   const messages = parseMessages(body.messages);
   const workspace = await getWorkspace(env, user.googleSub);
+  const quota = normalizeServerQuota(workspace.quota);
+  if (quota.remaining <= 0) {
+    throw new HttpError(429, 'Добовий ліміт повідомлень вичерпано');
+  }
+  const usedInWindow = getQuotaUsedInWindow(quota);
   const memories = parseMemories(workspace.memories);
 
   return sseReply(
-    ({ onMemory, onSearch, onSources, onStatus }) =>
-      generateReply(
+    async ({ onMemory, onSearch, onSources, onStatus }) => {
+      const reply = await generateReply(
         env,
         messages,
         language,
@@ -1571,11 +1597,26 @@ async function handleChat(request: Request, env: Env, id: string, user: StoredUs
         request.signal,
         id,
         workspace.ownerId,
+        usedInWindow,
         onMemory,
         onSearch,
         onSources,
         onStatus
-      ),
+      );
+      const nextQuota = {
+        remaining: Math.max(0, quota.remaining - 1),
+        limit: quota.limit,
+        resetAt: quota.resetAt
+      };
+      await mongoCommand(env, {
+        operation: 'updateOne',
+        collection: 'workspaces',
+        filter: { ownerId: user.googleSub },
+        update: { $set: { quota: nextQuota, updatedAt: Date.now() } },
+        upsert: true
+      }).catch(() => {});
+      return reply;
+    },
     request.signal
   );
 }
@@ -2271,19 +2312,6 @@ async function handleWorkspace(request: Request, env: Env, user: StoredUser): Pr
     update.activeChatId = {
       da: cleanString(active.da, 160) || null,
       en: cleanString(active.en, 160) || null
-    };
-  }
-  if (body.quota && typeof body.quota === 'object') {
-    const quota = body.quota as Record<string, unknown>;
-    const limit = Math.max(1, Math.min(30, Number(quota.limit) || 30));
-    const remaining = Math.max(0, Math.min(limit, Number(quota.remaining) || 0));
-    const resetAt = cleanString(quota.resetAt, 40);
-    update.quota = {
-      remaining,
-      limit,
-      resetAt: Number.isFinite(Date.parse(resetAt))
-        ? resetAt
-        : new Date(Date.now() + 15 * 60 * 60 * 1000).toISOString()
     };
   }
 

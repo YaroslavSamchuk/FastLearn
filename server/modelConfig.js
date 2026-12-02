@@ -2,38 +2,125 @@ export const MAX_FACT_CHARS = 200;
 export const MAX_FACTS_PER_SCOPE = 100;
 export const MAX_CHAT_THINKING_TOKENS = 4096;
 export const DEFAULT_GEMINI_MODEL_LIST = [
-  'gemini-3-flash-preview',
-  'gemini-3.6-flash',
-  'gemini-4-hydrogen',
-  'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
-  'gemma-4-26b-a4b-it',
-  'gemma-4-31b-it'
+  'gemma-4-31b-it',
+  'gemma-4-26b-a4b-it'
 ];
 export const DEFAULT_GEMINI_MODELS = DEFAULT_GEMINI_MODEL_LIST.join(',');
 
-const FAST_MODEL_PRIORITY = [
-  'gemini-3.5-flash-lite',
-  'gemini-flash-lite-latest',
-  'gemini-3.1-flash-lite',
-  'gemini-3.1-flash-lite-preview',
-  'gemini-3-flash-preview',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash'
+export const USER_DAILY_MESSAGE_LIMIT = 30;
+export const USER_QUOTA_RESET_MS = 15 * 60 * 60 * 1000;
+
+export const CHAT_MODEL_QUOTA_TIERS = [
+  {
+    name: 'flash-lite-3.5',
+    limit: 5,
+    models: ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-31b-it', 'gemma-4-26b-a4b-it']
+  },
+  {
+    name: 'flash-lite-3.1',
+    limit: 10,
+    models: ['gemini-3.1-flash-lite', 'gemma-4-31b-it', 'gemma-4-26b-a4b-it']
+  },
+  {
+    name: 'gemma-4',
+    limit: Infinity,
+    models: ['gemma-4-31b-it', 'gemma-4-26b-a4b-it']
+  }
 ];
 
-export function getFastModelCandidates(models = DEFAULT_GEMINI_MODEL_LIST, limit = 4) {
+function parseModelList(models = DEFAULT_GEMINI_MODEL_LIST) {
   const list = Array.isArray(models)
     ? models.map((m) => String(m || '').trim()).filter(Boolean)
     : String(models || '')
         .split(',')
         .map((m) => m.trim())
         .filter(Boolean);
+  return Array.from(new Set(list));
+}
 
-  const unique = Array.from(new Set(list));
+export function normalizeServerQuota(rawQuota, now = Date.now()) {
+  const limit = USER_DAILY_MESSAGE_LIMIT;
+  if (!rawQuota || typeof rawQuota !== 'object') {
+    return {
+      remaining: limit,
+      limit,
+      resetAt: new Date(now + USER_QUOTA_RESET_MS).toISOString(),
+      reset: true
+    };
+  }
+
+  const parsedReset = typeof rawQuota.resetAt === 'string' ? Date.parse(rawQuota.resetAt) : NaN;
+  if (!Number.isFinite(parsedReset) || parsedReset <= now) {
+    return {
+      remaining: limit,
+      limit,
+      resetAt: new Date(now + USER_QUOTA_RESET_MS).toISOString(),
+      reset: true
+    };
+  }
+
+  const rawRemaining = Number(rawQuota.remaining);
+  const remaining = Number.isFinite(rawRemaining)
+    ? Math.max(0, Math.min(limit, Math.floor(rawRemaining)))
+    : limit;
+  return {
+    remaining,
+    limit,
+    resetAt: new Date(parsedReset).toISOString(),
+    reset: false
+  };
+}
+
+export function getQuotaUsedInWindow(quota) {
+  const limit = Number(quota?.limit) || USER_DAILY_MESSAGE_LIMIT;
+  const remaining = Number.isFinite(Number(quota?.remaining)) ? Number(quota.remaining) : limit;
+  return Math.max(0, Math.min(limit, limit - remaining));
+}
+
+/**
+ * Selects the ordered model candidates allowed for a user's current 15-hour message index:
+ * messages 1-5 -> 3.5-flash-lite (then fallbacks), 6-15 -> 3.1-flash-lite (then gemma-4),
+ * 16+ -> gemma-4-31b-it -> gemma-4-26b-a4b-it.
+ */
+export function selectChatModelsForUsage(models = DEFAULT_GEMINI_MODEL_LIST, usedInWindow = 0) {
+  const available = parseModelList(models);
+  if (available.length === 0) return [...DEFAULT_GEMINI_MODEL_LIST];
+
+  const byLower = new Map(available.map((m) => [m.toLowerCase(), m]));
+  const used = Math.max(0, Number.isFinite(Number(usedInWindow)) ? Math.floor(Number(usedInWindow)) : 0);
+
+  let cumulative = 0;
+  let activeTier = CHAT_MODEL_QUOTA_TIERS[CHAT_MODEL_QUOTA_TIERS.length - 1];
+  for (const tier of CHAT_MODEL_QUOTA_TIERS) {
+    cumulative += tier.limit;
+    if (used < cumulative) {
+      activeTier = tier;
+      break;
+    }
+  }
+
+  const resolved = activeTier.models
+    .map((m) => byLower.get(m.toLowerCase()))
+    .filter(Boolean);
+
+  return resolved.length > 0 ? resolved : available;
+}
+
+const FAST_MODEL_PRIORITY = [
+  'gemini-3.1-flash-lite',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+  'gemini-2.5-flash'
+];
+
+export function getFastModelCandidates(models = DEFAULT_GEMINI_MODEL_LIST, limit = 4) {
+  const unique = parseModelList(models);
   const rank = (model) => {
     const normalized = model.toLowerCase();
     const exactIdx = FAST_MODEL_PRIORITY.indexOf(normalized);

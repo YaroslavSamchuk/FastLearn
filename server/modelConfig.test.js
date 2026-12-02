@@ -10,20 +10,19 @@ import {
   getChatLanguageInstruction,
   getFastModelCandidates,
   getFastThinkingConfig,
+  getQuotaUsedInWindow,
   getThinkingConfig,
-  lockLatestUserMessage
+  lockLatestUserMessage,
+  normalizeServerQuota,
+  selectChatModelsForUsage
 } from './modelConfig.js';
 
-test('configures fast, high-limit Gemini default models and medium chat thinking settings', () => {
+test('configures lightweight, high-limit Gemini/Gemma default models and medium chat thinking settings', () => {
   assert.deepEqual(DEFAULT_GEMINI_MODEL_LIST, [
-    'gemini-3-flash-preview',
-    'gemini-3.6-flash',
-    'gemini-4-hydrogen',
-    'gemini-3.8-flash',
     'gemini-3.5-flash-lite',
     'gemini-3.1-flash-lite',
-    'gemma-4-26b-a4b-it',
-    'gemma-4-31b-it'
+    'gemma-4-31b-it',
+    'gemma-4-26b-a4b-it'
   ]);
   assert.deepEqual(getThinkingConfig('gemini-3-flash-preview'), { thinkingBudget: 4096 });
   assert.deepEqual(getThinkingConfig('gemini-3.6-flash'), { thinkingLevel: 'medium' });
@@ -32,6 +31,45 @@ test('configures fast, high-limit Gemini default models and medium chat thinking
   assert.deepEqual(getThinkingConfig('gemini-3.5-flash-lite'), { thinkingLevel: 'medium' });
   assert.deepEqual(getThinkingConfig('gemini-3.1-flash-lite'), { thinkingLevel: 'medium' });
   assert.deepEqual(getThinkingConfig('gemini-flash-lite-latest'), { thinkingLevel: 'medium' });
+});
+
+test('allocates exact per-user message tiers across 3.5-flash-lite (5), 3.1-flash-lite (10), and gemma-4 (rest)', () => {
+  for (const used of [0, 4]) {
+    assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, used), [
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
+      'gemma-4-31b-it',
+      'gemma-4-26b-a4b-it'
+    ]);
+  }
+  for (const used of [5, 14]) {
+    assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, used), [
+      'gemini-3.1-flash-lite',
+      'gemma-4-31b-it',
+      'gemma-4-26b-a4b-it'
+    ]);
+  }
+  for (const used of [15, 29]) {
+    assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, used), [
+      'gemma-4-31b-it',
+      'gemma-4-26b-a4b-it'
+    ]);
+  }
+
+  const fresh = normalizeServerQuota(null, 1_000_000);
+  assert.equal(fresh.remaining, 30);
+  assert.equal(fresh.limit, 30);
+  assert.equal(fresh.reset, true);
+  assert.equal(getQuotaUsedInWindow(fresh), 0);
+
+  const expired = normalizeServerQuota({ remaining: 2, limit: 30, resetAt: new Date(900_000).toISOString() }, 1_000_000);
+  assert.equal(expired.remaining, 30);
+  assert.equal(expired.reset, true);
+
+  const active = normalizeServerQuota({ remaining: 22, limit: 30, resetAt: new Date(2_000_000).toISOString() }, 1_000_000);
+  assert.equal(active.remaining, 22);
+  assert.equal(active.reset, false);
+  assert.equal(getQuotaUsedInWindow(active), 8);
 });
 
 test('uses supported thinking settings for Gemma 4 and legacy Gemini models', () => {
@@ -56,10 +94,10 @@ test('uses minimal or supported low thinking for low-latency translation and tit
 
 test('prioritizes Flash-Lite and low-latency Flash models for fast endpoints', () => {
   assert.deepEqual(getFastModelCandidates(DEFAULT_GEMINI_MODEL_LIST, 4), [
-    'gemini-3.5-flash-lite',
     'gemini-3.1-flash-lite',
-    'gemini-3-flash-preview',
-    'gemini-3.6-flash'
+    'gemini-3.5-flash-lite',
+    'gemma-4-26b-a4b-it',
+    'gemma-4-31b-it'
   ]);
   assert.deepEqual(
     getFastModelCandidates(['gemma-4-31b-it', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'], 3),

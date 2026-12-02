@@ -7,7 +7,8 @@ import {
   getFastModelCandidates,
   getFastThinkingConfig,
   getThinkingConfig,
-  lockLatestUserMessage
+  lockLatestUserMessage,
+  selectChatModelsForUsage
 } from './modelConfig.js';
 import {
   MAX_CHAT_HISTORY_MESSAGES,
@@ -124,6 +125,7 @@ export async function streamChatCompletion({
   language = 'da',
   timeZone = 'UTC',
   userMemories = null,
+  usedInWindow = 0,
   enableTools = false,
   onToken,
   onDone,
@@ -158,11 +160,12 @@ export async function streamChatCompletion({
     ...contextTurns
   ];
 
-  // Ordered model candidates. Override with GEMINI_MODELS (comma separated) when needed.
-  const candidateModels = (process.env.GEMINI_MODELS || DEFAULT_GEMINI_MODELS)
+  // Ordered model candidates selected for this user's current 15-hour message tier.
+  const configuredModels = (process.env.GEMINI_MODELS || DEFAULT_GEMINI_MODELS)
     .split(',')
     .map((model) => model.trim())
     .filter(Boolean);
+  const candidateModels = selectChatModelsForUsage(configuredModels, usedInWindow);
 
   // Get ordered keys starting with the NEXT key in line for this new request
   const requestKeys = keyRotator.getKeysForRequest();
@@ -346,7 +349,7 @@ export async function streamChatCompletion({
           if (digest.length > 0 && onSources) onSources(digest);
           await streamWords(finalCleanText, onToken);
           success = true;
-          if (onDone) onDone();
+          if (onDone) await onDone();
           break;
         }
 
@@ -389,7 +392,7 @@ export async function streamChatCompletion({
     if (fallbackResult.ok) {
       await streamWords(fallbackResult.text, onToken);
       success = true;
-      if (onDone) onDone();
+      if (onDone) await onDone();
     } else if (fallbackResult.error) {
       lastError = new Error(fallbackResult.error);
     }
