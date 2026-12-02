@@ -1,6 +1,6 @@
 // language: TypeScript (React), file: src/components/ChatInput.tsx, target: Web / Mobile Browser
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Square } from 'lucide-react';
+import { ArrowUp, Plus, Square, X } from 'lucide-react';
 import { Language } from '../types.ts';
 import { haptic } from '../utils/haptics.ts';
 import { formatResetAt } from '../lib/data.ts';
@@ -15,6 +15,17 @@ interface ChatInputProps {
   resetAt?: string;
   isLoggedIn?: boolean;
   onLogin?: () => void;
+  onShowToast?: (msg: string, type?: 'success' | 'info' | 'warning') => void;
+}
+
+function getFileKey(file: File): string {
+  return `${file.name}:${file.size}:${file.lastModified}`;
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export const ChatInput: React.FC<ChatInputProps> = ({
@@ -26,18 +37,65 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   dailyLimit = 30,
   resetAt,
   isLoggedIn = false,
-  onLogin
+  onLogin,
+  onShowToast
 }) => {
   const [text, setText] = useState('');
+  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isSending = Boolean(disabled);
   const isLimitReached = remainingMessages <= 0;
   const isInputBlocked = isSending || isLimitReached;
 
+  const handlePickFiles = () => {
+    if (isInputBlocked) return;
+    haptic.tap();
+    fileInputRef.current?.click();
+  };
+
+  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    if (picked.length === 0) return;
+
+    haptic.tap();
+    setAttachedFiles((previous) => {
+      const seen = new Set(previous.map(getFileKey));
+      const next = [...previous];
+      for (const file of picked) {
+        const key = getFileKey(file);
+        if (!seen.has(key)) {
+          seen.add(key);
+          next.push(file);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleRemoveFile = (target: File) => {
+    haptic.tap();
+    const targetKey = getFileKey(target);
+    setAttachedFiles((previous) => previous.filter((file) => getFileKey(file) !== targetKey));
+  };
+
   const handleSubmit = (event?: React.FormEvent) => {
     event?.preventDefault();
-    if (!text.trim() || isInputBlocked) return;
+    if (isInputBlocked) return;
+
+    if (!text.trim()) {
+      if (attachedFiles.length > 0) {
+        haptic.warning();
+        onShowToast?.('Введіть текст — надсилання файлів на ШІ ще не підключено', 'info');
+      }
+      return;
+    }
+
+    if (attachedFiles.length > 0) {
+      onShowToast?.('Надіслано лише текст — сервер ще не приймає файли', 'info');
+    }
 
     haptic.send();
     onSend(text.trim());
@@ -111,70 +169,127 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   return (
     <div className="shrink-0 border-t border-black/[0.08] bg-[#f6f5f1] px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] dark:border-white/[0.08] dark:bg-[#121110] sm:px-6 sm:pt-4 sm:pb-safe">
       <form onSubmit={handleSubmit} className="mx-auto max-w-3xl">
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          onChange={handleFileChange}
+          className="sr-only"
+          tabIndex={-1}
+          aria-hidden="true"
+        />
+
         <div
-          className={`flex items-end gap-1.5 rounded-xl border bg-white p-1.5 transition-colors duration-150 ease-unslop dark:bg-[#1c1a18] sm:gap-2 sm:p-2 ${
+          className={`flex flex-col rounded-xl border bg-white p-1.5 transition-colors duration-150 ease-unslop dark:bg-[#1c1a18] sm:p-2 ${
+            attachedFiles.length > 0 ? 'gap-1.5 sm:gap-2' : ''
+          } ${
             isLimitReached
               ? 'border-[#dc2626]/45 dark:border-[#e5484d]/45'
               : 'border-black/[0.1] focus-within:border-black/30 dark:border-white/[0.1] dark:focus-within:border-white/30'
           }`}
         >
-          <textarea
-            ref={textareaRef}
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder={placeholder}
-            rows={1}
-            disabled={isLimitReached}
-            readOnly={isSending}
-            enterKeyHint="send"
-            autoComplete="off"
-            aria-label="Повідомлення"
-            className="max-h-28 min-h-[38px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[16px] leading-snug text-[#1c1917] placeholder-[#736d65] focus:outline-none disabled:opacity-50 dark:text-[#efede8] dark:placeholder-[#8a847c] sm:max-h-32 sm:min-h-[36px] sm:px-2.5 sm:py-1.5 sm:text-[14px]"
-          />
+          {attachedFiles.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 border-b border-black/[0.06] pb-1.5 dark:border-white/[0.06]">
+              {attachedFiles.map((file) => (
+                <div
+                  key={getFileKey(file)}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-black/[0.1] bg-[#f6f5f1] py-1 pl-2 pr-1 text-[12px] text-[#1c1917] dark:border-white/[0.1] dark:bg-[#161513] dark:text-[#efede8]"
+                >
+                  <span className="max-w-[160px] truncate font-medium sm:max-w-[220px]">
+                    {file.name}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#736d65] dark:text-[#8a847c]">
+                    {formatFileSize(file.size)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveFile(file)}
+                    disabled={isSending}
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[#736d65] transition-colors duration-150 ease-unslop hover:bg-black/[0.08] hover:text-[#1c1917] disabled:opacity-40 dark:text-[#8a847c] dark:hover:bg-white/[0.1] dark:hover:text-[#efede8]"
+                    aria-label={`Прибрати ${file.name}`}
+                    title="Прибрати файл"
+                  >
+                    <X className="h-3 w-3" strokeWidth={1.75} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <span
-              className={`font-mono text-[12px] tabular-nums ${
-                isLimitReached
-                  ? 'text-[#dc2626] dark:text-[#e5484d]'
-                  : remainingMessages <= 5
-                    ? 'text-amber-700 dark:text-amber-400'
-                    : 'text-[#736d65] dark:text-[#8a847c]'
+          <div className="flex items-end gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={handlePickFiles}
+              disabled={isInputBlocked}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-[background-color,border-color,color,transform] duration-150 ease-unslop ${
+                isInputBlocked
+                  ? 'cursor-not-allowed border-black/[0.06] bg-black/[0.03] text-[#736d65]/60 dark:border-white/[0.06] dark:bg-white/[0.03] dark:text-[#8a847c]/60'
+                  : 'border-black/[0.1] bg-[#f6f5f1] text-[#1c1917] hover:border-black/25 hover:bg-[#eceae4] active:scale-[0.97] dark:border-white/[0.1] dark:bg-[#161513] dark:text-[#efede8] dark:hover:border-white/25 dark:hover:bg-[#262421]'
               }`}
-              title={`Залишилось ${remainingMessages} з ${dailyLimit} повідомлень`}
+              title={isLimitReached ? 'Ліміт вичерпано' : 'Вибрати файл'}
+              aria-label="Додати файл"
             >
-              {remainingMessages}/{dailyLimit}
-            </span>
+              <Plus className="h-4 w-4" strokeWidth={1.75} />
+            </button>
 
-            {isSending && onAbort ? (
-              <button
-                type="button"
-                onClick={() => {
-                  haptic.tap();
-                  onAbort();
-                }}
-                className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#eceae4] text-[#1c1917] transition-[background-color,transform] duration-150 ease-unslop hover:bg-black/[0.12] active:scale-[0.97] dark:bg-[#262421] dark:text-[#efede8] dark:hover:bg-white/[0.14]"
-                title="Зупинити відповідь"
-                aria-label="Зупинити відповідь"
-              >
-                <Square className="h-3.5 w-3.5 fill-current" strokeWidth={1.5} />
-              </button>
-            ) : (
-              <button
-                type="submit"
-                disabled={!text.trim() || isInputBlocked}
-                className={`flex h-9 w-9 items-center justify-center rounded-lg transition-[background-color,color,transform] duration-150 ease-unslop ${
-                  text.trim() && !isInputBlocked
-                    ? 'bg-amber-500 text-[#1c1917] hover:bg-amber-400 active:scale-[0.97]'
-                    : 'cursor-not-allowed bg-black/[0.06] text-[#736d65] dark:bg-white/[0.06] dark:text-[#8a847c]'
+            <textarea
+              ref={textareaRef}
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder={placeholder}
+              rows={1}
+              disabled={isLimitReached}
+              readOnly={isSending}
+              enterKeyHint="send"
+              autoComplete="off"
+              aria-label="Повідомлення"
+              className="max-h-28 min-h-[38px] flex-1 resize-none border-0 bg-transparent px-1.5 py-2 text-[16px] leading-snug text-[#1c1917] placeholder-[#736d65] focus:outline-none disabled:opacity-50 dark:text-[#efede8] dark:placeholder-[#8a847c] sm:max-h-32 sm:min-h-[36px] sm:px-2 sm:py-1.5 sm:text-[14px]"
+            />
+
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <span
+                className={`font-mono text-[12px] tabular-nums ${
+                  isLimitReached
+                    ? 'text-[#dc2626] dark:text-[#e5484d]'
+                    : remainingMessages <= 5
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-[#736d65] dark:text-[#8a847c]'
                 }`}
-                title={isLimitReached ? 'Ліміт вичерпано' : 'Надіслати'}
-                aria-label="Надіслати повідомлення"
+                title={`Залишилось ${remainingMessages} з ${dailyLimit} повідомлень`}
               >
-                <ArrowUp className="h-4 w-4" strokeWidth={1.5} />
-              </button>
-            )}
+                {remainingMessages}/{dailyLimit}
+              </span>
+
+              {isSending && onAbort ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    haptic.tap();
+                    onAbort();
+                  }}
+                  className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#eceae4] text-[#1c1917] transition-[background-color,transform] duration-150 ease-unslop hover:bg-black/[0.12] active:scale-[0.97] dark:bg-[#262421] dark:text-[#efede8] dark:hover:bg-white/[0.14]"
+                  title="Зупинити відповідь"
+                  aria-label="Зупинити відповідь"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" strokeWidth={1.5} />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!text.trim() || isInputBlocked}
+                  className={`flex h-9 w-9 items-center justify-center rounded-lg transition-[background-color,color,transform] duration-150 ease-unslop ${
+                    text.trim() && !isInputBlocked
+                      ? 'bg-amber-500 text-[#1c1917] hover:bg-amber-400 active:scale-[0.97]'
+                      : 'cursor-not-allowed bg-black/[0.06] text-[#736d65] dark:bg-white/[0.06] dark:text-[#8a847c]'
+                  }`}
+                  title={isLimitReached ? 'Ліміт вичерпано' : 'Надіслати'}
+                  aria-label="Надіслати повідомлення"
+                >
+                  <ArrowUp className="h-4 w-4" strokeWidth={1.5} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </form>

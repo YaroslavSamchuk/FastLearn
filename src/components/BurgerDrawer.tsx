@@ -10,7 +10,9 @@ import {
   LogOut,
   Check,
   Globe,
-  ChevronDown
+  ChevronDown,
+  Download,
+  Share
 } from 'lucide-react';
 import { haptic } from '../utils/haptics.ts';
 import { UserAvatar } from './UserAvatar.tsx';
@@ -33,6 +35,9 @@ interface BurgerDrawerProps {
   onDeleteChat: (chatId: string) => void;
   onOpenSettings: () => void;
   quota: Quota;
+  canInstallApp?: boolean;
+  showIosInstallHint?: boolean;
+  onInstallApp?: () => void;
 }
 
 const LANGUAGE_OPTIONS: ReadonlyArray<{
@@ -59,7 +64,10 @@ export const BurgerDrawer: React.FC<BurgerDrawerProps> = ({
   onCreateNewChat,
   onDeleteChat,
   onOpenSettings,
-  quota
+  quota,
+  canInstallApp = false,
+  showIosInstallHint = false,
+  onInstallApp
 }) => {
   const [shouldRender, setShouldRender] = useState(isOpen);
   const [isVisible, setIsVisible] = useState(false);
@@ -446,6 +454,28 @@ export const BurgerDrawer: React.FC<BurgerDrawerProps> = ({
             <Settings className="h-4 w-4 shrink-0 text-[#736d65] dark:text-[#8a847c]" strokeWidth={1.5} />
             <span>Налаштування й пам’ять</span>
           </button>
+
+          {canInstallApp && onInstallApp && (
+            <button
+              type="button"
+              onClick={() => {
+                haptic.impact();
+                onInstallApp();
+                onClose();
+              }}
+              className="mt-1 flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] font-medium text-amber-700 transition-colors duration-150 ease-unslop hover:bg-amber-500/10 dark:text-amber-400 dark:hover:bg-amber-500/15 sm:h-9"
+            >
+              <Download className="h-4 w-4 shrink-0" strokeWidth={1.5} />
+              <span>Встановити застосунок</span>
+            </button>
+          )}
+
+          {!canInstallApp && showIosInstallHint && (
+            <div className="mt-1 flex items-center gap-2 rounded-lg border border-black/[0.08] bg-white/70 px-2.5 py-2 text-[12px] leading-snug text-[#57534e] dark:border-white/[0.08] dark:bg-[#1c1a18] dark:text-[#a8a29a]">
+              <Share className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" strokeWidth={1.5} />
+              <span>У Safari: Поділитися → На екран «Додому»</span>
+            </div>
+          )}
 
           {isLoggedIn && (
             <button

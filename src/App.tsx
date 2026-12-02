@@ -22,6 +22,7 @@ import { ChatInput } from './components/ChatInput.tsx';
 import { SelectionPopover } from './components/SelectionPopover.tsx';
 import { Toast } from './components/Toast.tsx';
 import { BrandMark } from './components/BrandMark.tsx';
+import { PwaInstallBanner } from './components/PwaInstallBanner.tsx';
 
 const BurgerDrawer = lazy(() =>
   import('./components/BurgerDrawer.tsx').then((module) => ({ default: module.BurgerDrawer }))
@@ -31,6 +32,7 @@ const SettingsModal = lazy(() =>
 );
 import { SelectionProvider, useWordSelection } from './context/SelectionContext.tsx';
 import { useAudio } from './hooks/useAudio.ts';
+import { usePwaInstall } from './hooks/usePwaInstall.ts';
 import { useToast } from './hooks/useToast.ts';
 import { haptic } from './utils/haptics.ts';
 import { parseAssistantMessage } from './utils/messageSections.ts';
@@ -172,6 +174,20 @@ const AppContent: React.FC = () => {
   const renamedChatIdsRef = useRef<Set<string>>(new Set());
 
   const { toasts, showToast, dismissToast } = useToast();
+  const {
+    canPromptInstall,
+    showIosHint,
+    showInstallBanner,
+    promptInstall,
+    dismissBanner
+  } = usePwaInstall();
+
+  const handleInstallApp = useCallback(async () => {
+    const outcome = await promptInstall();
+    if (outcome === 'accepted') {
+      showToast('FastLearn встановлено на пристрій', 'success');
+    }
+  }, [promptInstall, showToast]);
 
   const currentVoice = data.voices[currentLanguage];
   const currentSpeeds = data.playbackSpeeds[currentLanguage] ?? DEFAULT_PLAYBACK_SPEEDS[currentLanguage];
@@ -978,9 +994,19 @@ const AppContent: React.FC = () => {
 
   if (!user) {
     return (
-      <>
+      <div className="pt-safe pb-safe flex h-[var(--app-height,100dvh)] flex-col bg-[#f6f5f1] text-[#1c1917] dark:bg-[#161513] dark:text-[#efede8]">
         <Toast toasts={toasts} onDismiss={dismissToast} />
-        <main className="pt-safe pb-safe flex h-[var(--app-height,100dvh)] items-center justify-center bg-[#f6f5f1] px-5 py-4 text-[#1c1917] dark:bg-[#161513] dark:text-[#efede8] sm:px-6">
+        {showInstallBanner && (
+          <PwaInstallBanner
+            canPromptInstall={canPromptInstall}
+            showIosHint={showIosHint}
+            onInstall={() => {
+              void handleInstallApp();
+            }}
+            onDismiss={dismissBanner}
+          />
+        )}
+        <main className="flex flex-1 items-center justify-center px-5 py-4 sm:px-6">
           <section className="w-full max-w-sm" aria-labelledby="login-title">
             <div className="border-l-2 border-amber-500 pl-3.5 sm:pl-4">
               <div className="flex items-center gap-2">
@@ -1014,7 +1040,7 @@ const AppContent: React.FC = () => {
             </p>
           </section>
         </main>
-      </>
+      </div>
     );
   }
 
@@ -1030,6 +1056,17 @@ const AppContent: React.FC = () => {
         onToggleTheme={handleToggleTheme}
         onRenameChat={handleRenameChat}
       />
+
+      {showInstallBanner && (
+        <PwaInstallBanner
+          canPromptInstall={canPromptInstall}
+          showIosHint={showIosHint}
+          onInstall={() => {
+            void handleInstallApp();
+          }}
+          onDismiss={dismissBanner}
+        />
+      )}
 
       <Suspense fallback={null}>
         <BurgerDrawer
@@ -1048,6 +1085,11 @@ const AppContent: React.FC = () => {
           onDeleteChat={handleDeleteChat}
           onOpenSettings={handleOpenSettings}
           quota={visibleQuota}
+          canInstallApp={canPromptInstall}
+          showIosInstallHint={showIosHint}
+          onInstallApp={() => {
+            void handleInstallApp();
+          }}
         />
 
         <SettingsModal
@@ -1132,6 +1174,7 @@ const AppContent: React.FC = () => {
         resetAt={visibleQuota.resetAt}
         isLoggedIn={Boolean(user)}
         onLogin={handleGoogleLogin}
+        onShowToast={showToast}
       />
     </div>
   );
