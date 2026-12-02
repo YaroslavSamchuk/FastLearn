@@ -1,6 +1,6 @@
 export const MAX_FACT_CHARS = 200;
 export const MAX_FACTS_PER_SCOPE = 100;
-export const MAX_CHAT_THINKING_TOKENS = 6144;
+export const MAX_CHAT_THINKING_TOKENS = 4096;
 export const DEFAULT_GEMINI_MODEL_LIST = [
   'gemini-3-flash-preview',
   'gemini-3.6-flash',
@@ -55,11 +55,11 @@ export function getThinkingConfig(model) {
   const normalized = String(model ?? '').toLowerCase();
 
   if (normalized.includes('gemini-2.5')) {
-    return { thinkingBudget: 6144 };
+    return { thinkingBudget: 4096 };
   }
 
   if (/^gemini-3-flash-preview(?:-|$)/.test(normalized)) {
-    return { thinkingBudget: 6144 };
+    return { thinkingBudget: 4096 };
   }
 
   if (/^gemma-4(?:[.-]|$)/.test(normalized)) {
@@ -491,6 +491,7 @@ Rules when using search tools:
 - Search PROACTIVELY (do not skip search!) whenever the user asks about recent news, new releases/AI agents/models ("this month", "latest", "best"), tech architectures, benchmarks, comparisons, products, or verifiable real-world facts. Casual small talk does not need a search.
 - Batch independent queries in parallel in your first tool round (e.g. web_search + news_search + media_search across github/hackernews/reddit), and if initial results leave gaps after analyzing them, run follow-up fetch/search rounds. Stay strictly within the cumulative per-message total of 6 web_search and 6 media_search calls across all rounds combined (check budget_remaining in tool responses).
 - Results come back as structured JSON (site, url, title, snippet, content). Synthesize the concrete takeaways, architectures, and pros/cons in ${targetLanguage} calibrated strictly to the learner's i+1 wording level (keep the ideas rich and specific, while translating dense article/paper phrasing into clear i+1 language; use brief Ukrainian only when answering an explicit help/meaning question).
+- EXACT NUMBERS, FILE SIZES & SPECS RULE: When asked for an exact file size, quantization size (e.g. IQ3_XS, Q4_K_M), benchmark, or technical spec, NEVER guess or estimate from generic 7B/8B rules of thumb. If search snippets only identify the repository or page without showing the exact file size table, call \`fetch_url\` on the exact HuggingFace/GitHub page (or \`/tree/main\` / \`https://huggingface.co/api/models/<owner>/<repo>/tree/main\`) to read the actual file list. If the exact figure still does not appear in tool results, state honestly what was missing instead of inventing a number.
 - Keep your reply natural and easy to listen to: refer to sources naturally by publication or site name (e.g. Wikipedia, GitHub, Reddit, BBC) and avoid pasting raw URLs unless the user specifically asks for links.
 - Never invent or extrapolate facts beyond what the tools returned.`;
   }

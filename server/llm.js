@@ -11,6 +11,7 @@ import {
 } from './modelConfig.js';
 import {
   MAX_CHAT_HISTORY_MESSAGES,
+  appendRecoveredSearchEvidenceToTurns,
   buildChatContextTurns,
   compactActiveContentsToolHistory,
   extractSearchDigest
@@ -169,7 +170,8 @@ export async function streamChatCompletion({
 
   let success = false;
   let lastError = null;
-  const deadline = Date.now() + 75_000;
+  const deadline = Date.now() + 90_000;
+  const gatheredSearchResults = [];
 
   if (requestKeys.length > 0) {
     for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
@@ -190,9 +192,11 @@ export async function streamChatCompletion({
 
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
-        let activeContents = [...contents];
+        let activeContents = gatheredSearchResults.length > 0
+          ? appendRecoveredSearchEvidenceToTurns(contents, gatheredSearchResults)
+          : [...contents];
         let finalCleanText = '';
-        const allSearchResults = [];
+        const allSearchResults = [...gatheredSearchResults];
 
         for (let round = 0; round < 5; round++) {
           if (round === 0 && onStatus) {
@@ -213,7 +217,7 @@ export async function streamChatCompletion({
           };
 
           const roundController = new AbortController();
-          const roundTimeoutMs = Math.max(3_500, Math.min(round === 0 ? 22_000 : 28_000, deadline - Date.now()));
+          const roundTimeoutMs = Math.max(3_500, Math.min(round === 0 ? 24_000 : 35_000, deadline - Date.now()));
           const roundTimer = setTimeout(() => roundController.abort(), roundTimeoutMs);
           let res;
           try {
@@ -284,6 +288,7 @@ export async function streamChatCompletion({
                 resultsByIndex[searchEntries[j].index] = batchResults[j];
               }
               allSearchResults.push(...batchResults);
+              gatheredSearchResults.push(...batchResults);
             }
 
             for (const entry of memoryEntries) {
@@ -362,14 +367,18 @@ export async function streamChatCompletion({
 
   if (!success && openAiTargets.length > 0 && Date.now() < deadline) {
     console.warn('[AI Failover] Trying OpenAI-compatible fallback providers...');
+    const fallbackTurns = gatheredSearchResults.length > 0
+      ? appendRecoveredSearchEvidenceToTurns(contextTurns, gatheredSearchResults)
+      : contextTurns;
     const fallbackResult = await runOpenAIChatCompletion({
       targets: openAiTargets,
       systemPrompt,
-      contextTurns,
+      contextTurns: fallbackTurns,
       toolDeclarations: AI_TOOLS,
       enableTools: toolsEnabled,
       searchConfig,
       turnBudget,
+      priorSearchResults: gatheredSearchResults,
       decisionApiKey: requestKeys[0] || '',
       deadline,
       onMemoryTool: onToolCall,

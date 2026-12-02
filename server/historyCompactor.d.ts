@@ -50,4 +50,6 @@ export function formatAssistantContextWithSources(
 ): string;
 
 export function compactEarlierRoundToolResult(result: unknown): unknown;
-export function compactActiveContentsToolHistory<T>(activeContents: T[]): T[];
+export function compactActiveContentsToolHistory<T>(activeContents: T[], keepLatestTurns?: number): T[];
+export function buildRecoveredSearchContext(allSearchResults: unknown[], maxChars?: number): string;
+export function appendRecoveredSearchEvidenceToTurns<T>(turns: T[], allSearchResults: unknown[]): T[];

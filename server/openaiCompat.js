@@ -1,6 +1,10 @@
 // language: JavaScript, file: server/openaiCompat.js, target: Node.js & Cloudflare Workers
 
-import { compactEarlierRoundToolResult, extractSearchDigest } from './historyCompactor.js';
+import {
+  buildRecoveredSearchContext,
+  compactEarlierRoundToolResult,
+  extractSearchDigest
+} from './historyCompactor.js';
 import { MAX_CHAT_THINKING_TOKENS } from './modelConfig.js';
 import { SEARCH_TOOL_NAMES, executeSearchBatch } from './searchRouter.js';
 
@@ -291,16 +295,19 @@ async function readOpenAIErrorMessage(response) {
   }
 }
 
-function compactEarlierOpenAIToolMessages(messages) {
-  let seenLatestToolGroup = false;
-  let inLatestToolGroup = false;
+function compactEarlierOpenAIToolMessages(messages, keepLatestGroups = 2) {
+  let keptToolGroups = 0;
+  let inToolGroup = false;
   const compacted = messages.slice();
 
   for (let i = compacted.length - 1; i >= 0; i -= 1) {
     const msg = compacted[i];
     if (msg?.role === 'tool') {
-      if (!seenLatestToolGroup) {
-        inLatestToolGroup = true;
+      if (!inToolGroup) {
+        inToolGroup = true;
+        keptToolGroups += 1;
+      }
+      if (keptToolGroups <= keepLatestGroups) {
         continue;
       }
       try {
@@ -317,10 +324,7 @@ function compactEarlierOpenAIToolMessages(messages) {
       continue;
     }
 
-    if (inLatestToolGroup) {
-      seenLatestToolGroup = true;
-      inLatestToolGroup = false;
-    }
+    inToolGroup = false;
   }
 
   return compacted;
@@ -334,8 +338,9 @@ export async function runOpenAIChatCompletion({
   enableTools = true,
   searchConfig = {},
   turnBudget,
+  priorSearchResults = [],
   decisionApiKey = '',
-  deadline = Date.now() + 60_000,
+  deadline = Date.now() + 75_000,
   signal,
   fetchImpl = fetch,
   onMemoryTool,
@@ -352,6 +357,8 @@ export async function runOpenAIChatCompletion({
   const openAITools = toolsEnabled ? convertGeminiToolsToOpenAI(toolDeclarations) : [];
   const baseMessages = buildOpenAIMessages(systemPrompt, contextTurns);
   let lastError = 'No OpenAI-compatible model responded';
+  const priorList = Array.isArray(priorSearchResults) ? priorSearchResults : [];
+  const gatheredSearchResults = [...priorList];
 
   for (const target of targets) {
     const keys = rotateList(target.keys || []);
@@ -366,7 +373,18 @@ export async function runOpenAIChatCompletion({
         const key = keys[kIdx];
         const started = Date.now();
         let activeMessages = [...baseMessages];
-        const allSearchResults = [];
+        const newOpenAiSearchResults = gatheredSearchResults.slice(priorList.length);
+        if (newOpenAiSearchResults.length > 0) {
+          const recovered = buildRecoveredSearchContext(newOpenAiSearchResults);
+          if (recovered && activeMessages.length > 0) {
+            const lastIdx = activeMessages.length - 1;
+            activeMessages[lastIdx] = {
+              ...activeMessages[lastIdx],
+              content: `${activeMessages[lastIdx].content}\n\n${recovered}`
+            };
+          }
+        }
+        const allSearchResults = [...gatheredSearchResults];
         let modelUnavailable = false;
 
         try {
@@ -375,7 +393,7 @@ export async function runOpenAIChatCompletion({
             const allowToolsThisRound = toolsEnabled && round < 4;
             const timeoutMs = Math.max(
               3_500,
-              Math.min(round === 0 ? 22_000 : 28_000, deadline - Date.now())
+              Math.min(round === 0 ? 24_000 : 35_000, deadline - Date.now())
             );
 
             const body = {
@@ -475,6 +493,7 @@ export async function runOpenAIChatCompletion({
                   resultsByIndex[searchEntries[j].index] = batchResults[j];
                 }
                 allSearchResults.push(...batchResults);
+                gatheredSearchResults.push(...batchResults);
               }
 
               for (const entry of memoryEntries) {

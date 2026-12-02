@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  appendRecoveredSearchEvidenceToTurns,
   buildChatContextTurns,
   compactActiveContentsToolHistory,
   compactMessagesSources,
@@ -53,56 +54,50 @@ test('keeps notes on latest 2 assistant turns and compacts older messages to sit
   assert.match(formatAssistantContextWithSources('New', history[2].sources, 1), /\[Checked sources: en\.wikipedia\.org — Denmark: Recent note\]/);
 });
 
-test('compacts older tool-response turns inside activeContents while keeping the latest turn full', () => {
+test('keeps latest 2 tool-response turns uncompacted, shrinks older rounds conservatively, and recovers failover evidence', () => {
+  const mkToolTurn = (name, result) => [
+    { role: 'model', parts: [{ functionCall: { name, args: {} } }] },
+    { role: 'user', parts: [{ functionResponse: { name, response: { result } } }] }
+  ];
+
   const contents = [
     { role: 'user', parts: [{ text: 'Q' }] },
-    { role: 'model', parts: [{ functionCall: { name: 'web_search', args: { query: 'first' } } }] },
-    {
-      role: 'user',
-      parts: [
-        {
-          functionResponse: {
-            name: 'web_search',
-            response: {
-              result: {
-                ok: true,
-                query: 'first',
-                results: [{ site: 'a.com', title: 'A', url: 'https://a.com', snippet: 'S', content: 'VERY LONG CONTENT '.repeat(40) }]
-              }
-            }
-          }
-        }
-      ]
-    },
-    { role: 'model', parts: [{ functionCall: { name: 'fetch_url', args: { url: 'https://b.com' } } }] },
-    {
-      role: 'user',
-      parts: [
-        {
-          functionResponse: {
-            name: 'fetch_url',
-            response: {
-              result: {
-                ok: true,
-                url: 'https://b.com',
-                site: 'b.com',
-                title: 'B',
-                content: 'FRESH CONTENT'
-              }
-            }
-          }
-        }
-      ]
-    }
+    ...mkToolTurn('web_search', {
+      ok: true,
+      query: 'first',
+      results: [{ site: 'a.com', title: 'A', url: 'https://a.com', snippet: 'S', content: 'VERY LONG CONTENT '.repeat(80) }]
+    }),
+    ...mkToolTurn('fetch_url', {
+      ok: true,
+      url: 'https://b.com',
+      site: 'b.com',
+      title: 'B',
+      content: 'ROUND 2 FULL CONTENT'
+    }),
+    ...mkToolTurn('fetch_url', {
+      ok: true,
+      url: 'https://c.com',
+      site: 'c.com',
+      title: 'C',
+      content: 'ROUND 3 FRESH CONTENT'
+    })
   ];
 
   const trimmed = compactActiveContentsToolHistory(contents);
-  const olderResult = trimmed[2].parts[0].functionResponse.response.result;
-  const latestResult = trimmed[4].parts[0].functionResponse.response.result;
-  assert.equal(olderResult.compacted, true);
-  assert.equal(olderResult.web_results, undefined);
-  assert.equal(olderResult.results[0].site, 'a.com');
-  assert.equal(latestResult.content, 'FRESH CONTENT');
+  const round1Result = trimmed[2].parts[0].functionResponse.response.result;
+  const round2Result = trimmed[4].parts[0].functionResponse.response.result;
+  const round3Result = trimmed[6].parts[0].functionResponse.response.result;
+  assert.equal(round1Result.compacted, true);
+  assert.equal(round1Result.results[0].site, 'a.com');
+  assert.ok(round1Result.results[0].excerpt.length > 200);
+  assert.equal(round2Result.content, 'ROUND 2 FULL CONTENT');
+  assert.equal(round3Result.content, 'ROUND 3 FRESH CONTENT');
+
+  const recoveredTurns = appendRecoveredSearchEvidenceToTurns(
+    [{ role: 'user', parts: [{ text: 'What is exact IQ3_XS size?' }] }],
+    [{ ok: true, url: 'https://huggingface.co/mradermacher/K2-Horizon-7B-GGUF', content: 'K2-Horizon-7B-IQ3_XS.gguf 4.27 GB' }]
+  );
+  assert.match(recoveredTurns[0].parts[1].text, /4\.27 GB/);
 });
 
 test('keeps 21-message history window, drops orphan leading assistant turn, and formats timestamps', () => {

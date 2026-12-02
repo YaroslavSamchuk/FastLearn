@@ -130,3 +130,27 @@ test('distillToolPayloadContent strips boilerplate from standalone fetch results
   );
   assert.equal(distilled.content, 'Aarhus is the second-largest city in Denmark.');
 });
+
+test('preserves GGUF/file size table rows and structured JSON in distillToolPayloadContent', () => {
+  const hfPage = [
+    '[Home](/) | [Models](/models) | [Datasets](/datasets) | [Spaces](/spaces) | [Docs](/docs)',
+    '## Quantizations',
+    '| [K2-Horizon-7B-IQ3_XS.gguf](https://huggingface.co/x/y/blob/main/K2-Horizon-7B-IQ3_XS.gguf) | IQ3_XS | 4.27 GB | [Download](https://huggingface.co/x/y/resolve/main/K2-Horizon-7B-IQ3_XS.gguf) | [LFS](https://huggingface.co/x/y) |',
+    'Unrelated paragraph text. '.repeat(250)
+  ].join('\n\n');
+
+  const excerpt = extractMainContentExcerpt(hfPage, 'IQ3_XS horizon k2 7b', 600);
+  assert.match(excerpt, /K2-Horizon-7B-IQ3_XS\.gguf/);
+  assert.match(excerpt, /4\.27 GB/);
+  assert.doesNotMatch(excerpt, /\[Datasets\]/);
+
+  const jsonPayload = distillToolPayloadContent(
+    {
+      ok: true,
+      kind: 'json',
+      content: '[{"path":"K2-Horizon-7B-IQ3_XS.gguf","size":4584878080}]'
+    },
+    ''
+  );
+  assert.equal(jsonPayload.content, '[{"path":"K2-Horizon-7B-IQ3_XS.gguf","size":4584878080}]');
+});

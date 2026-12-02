@@ -54,6 +54,7 @@ export function runOpenAIChatCompletion(options: {
     coordinator?: SearchCoordinator;
   };
   turnBudget?: TurnSearchBudget;
+  priorSearchResults?: unknown[];
   decisionApiKey?: string;
   deadline?: number;
   signal?: AbortSignal;

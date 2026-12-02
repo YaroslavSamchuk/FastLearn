@@ -1566,9 +1566,17 @@ export async function executeSearchBatch(
     }
   }
 
+  const batchQueryHint = activeItems
+    .map((item) => cleanString(item?.call?.args?.query, 120))
+    .filter(Boolean)
+    .join(' ');
+
   for (let i = 0; i < results.length; i += 1) {
     const meta = smartMetaByIndex.get(i);
-    results[i] = distillToolPayloadContent(results[i], meta?.query || results[i]?.query || '');
+    results[i] = distillToolPayloadContent(
+      results[i],
+      meta?.query || results[i]?.query || batchQueryHint || ''
+    );
   }
 
   return attachBudgetRemaining(results);

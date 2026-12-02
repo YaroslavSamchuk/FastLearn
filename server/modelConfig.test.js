@@ -25,7 +25,7 @@ test('configures fast, high-limit Gemini default models and medium chat thinking
     'gemma-4-26b-a4b-it',
     'gemma-4-31b-it'
   ]);
-  assert.deepEqual(getThinkingConfig('gemini-3-flash-preview'), { thinkingBudget: 6144 });
+  assert.deepEqual(getThinkingConfig('gemini-3-flash-preview'), { thinkingBudget: 4096 });
   assert.deepEqual(getThinkingConfig('gemini-3.6-flash'), { thinkingLevel: 'medium' });
   assert.deepEqual(getThinkingConfig('gemini-4-hydrogen'), { thinkingLevel: 'medium' });
   assert.deepEqual(getThinkingConfig('gemini-3.8-flash'), { thinkingLevel: 'medium' });
@@ -35,7 +35,7 @@ test('configures fast, high-limit Gemini default models and medium chat thinking
 });
 
 test('uses supported thinking settings for Gemma 4 and legacy Gemini models', () => {
-  assert.deepEqual(getThinkingConfig('gemini-2.5-flash'), { thinkingBudget: 6144 });
+  assert.deepEqual(getThinkingConfig('gemini-2.5-flash'), { thinkingBudget: 4096 });
   assert.deepEqual(getThinkingConfig('gemini-3-pro-preview'), { thinkingLevel: 'medium' });
   assert.deepEqual(getThinkingConfig('gemma-4-26b-a4b-it'), { thinkingLevel: 'minimal' });
   assert.deepEqual(getThinkingConfig('gemma-4-31b-it'), { thinkingLevel: 'minimal' });

@@ -176,9 +176,9 @@ test('runOpenAITextCompletion returns clean translated output', async () => {
   assert.equal(result.model, 'groq:openai/gpt-oss-20b');
 });
 
-test('applies 6k reasoning token cap on OpenRouter and medium effort on Groq/Cerebras chat reasoning models', () => {
+test('applies 4k reasoning token cap on OpenRouter and medium effort on Groq/Cerebras chat reasoning models', () => {
   assert.deepEqual(getOpenAIReasoningParams('openrouter', 'google/gemma-4-31b-it:free', 'chat'), {
-    reasoning: { max_tokens: 6144, exclude: true }
+    reasoning: { max_tokens: 4096, exclude: true }
   });
   assert.deepEqual(getOpenAIReasoningParams('openrouter', 'google/gemma-4-31b-it:free', 'fast'), {
     reasoning: { max_tokens: 0, exclude: true }

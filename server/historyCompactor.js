@@ -298,19 +298,22 @@ export function formatAssistantContextWithSources(content, sources, assistantAge
   return `${content}\n\n[Checked sources: ${summary}]`;
 }
 
-function compactResultArray(items, limit = 4) {
+function compactResultArray(items, limit = 8) {
   if (!Array.isArray(items)) return undefined;
   return items.slice(0, limit).map((item) => ({
     site: cleanText(item?.site, 48) || extractSiteHost(item?.url),
-    title: cleanText(item?.title, 80),
-    ...(item?.url ? { url: cleanText(item.url, 200) } : {}),
-    ...(item?.snippet ? { snippet: cleanText(item.snippet, 90) } : {})
+    title: cleanText(item?.title, 100),
+    ...(item?.url ? { url: cleanText(item.url, 220) } : {}),
+    ...(item?.snippet ? { snippet: cleanText(item.snippet, 220) } : {}),
+    ...(typeof item?.content === 'string' && item.content.trim()
+      ? { excerpt: cleanText(item.content, 400) }
+      : {})
   }));
 }
 
 /**
  * Shrink earlier-round tool payloads inside `activeContents` so multi-round loops stay lightweight
- * while preserving full details for the latest round.
+ * while preserving key facts, numbers, and snippets.
  */
 export function compactEarlierRoundToolResult(result) {
   if (!result || typeof result !== 'object') return result;
@@ -319,32 +322,32 @@ export function compactEarlierRoundToolResult(result) {
   const summary = {
     compacted: true,
     ok: Boolean(result.ok),
-    ...(result.query ? { query: cleanText(result.query, 140) } : {}),
-    ...(result.title ? { title: cleanText(result.title, 80) } : {}),
+    ...(result.query ? { query: cleanText(result.query, 160) } : {}),
+    ...(result.title ? { title: cleanText(result.title, 100) } : {}),
     ...(result.site ? { site: cleanText(result.site, 48) } : {}),
-    ...(result.url ? { url: cleanText(result.url, 200) } : {}),
+    ...(result.url ? { url: cleanText(result.url, 220) } : {}),
     ...(result.budget_remaining ? { budget_remaining: result.budget_remaining } : {})
   };
 
-  if (Array.isArray(result.results)) summary.results = compactResultArray(result.results, 4);
-  if (Array.isArray(result.wikipedia)) summary.wikipedia = compactResultArray(result.wikipedia, 3);
-  if (Array.isArray(result.wikidata)) summary.wikidata = compactResultArray(result.wikidata, 2);
-  if (result.web?.results) summary.web_results = compactResultArray(result.web.results, 4);
-  if (result.news?.results) summary.news_results = compactResultArray(result.news.results, 3);
+  if (Array.isArray(result.results)) summary.results = compactResultArray(result.results, 8);
+  if (Array.isArray(result.wikipedia)) summary.wikipedia = compactResultArray(result.wikipedia, 4);
+  if (Array.isArray(result.wikidata)) summary.wikidata = compactResultArray(result.wikidata, 3);
+  if (result.web?.results) summary.web_results = compactResultArray(result.web.results, 6);
+  if (result.news?.results) summary.news_results = compactResultArray(result.news.results, 4);
   if (typeof result.content === 'string' && result.content) {
-    summary.excerpt = cleanText(result.content, 120);
+    summary.excerpt = result.content.trim().slice(0, 1000);
   }
   return summary;
 }
 
 /**
- * Compact `functionResponse` parts in turns older than the most recent tool-response turn.
+ * Compact `functionResponse` parts in turns older than the latest `keepLatestTurns` tool-response turns.
  */
-export function compactActiveContentsToolHistory(activeContents) {
+export function compactActiveContentsToolHistory(activeContents, keepLatestTurns = 2) {
   if (!Array.isArray(activeContents) || activeContents.length <= 2) return activeContents;
 
-  // Leave the most recent user tool-response turn intact; compact any older tool-response turns.
-  let seenLatestToolResponseTurn = false;
+  const safeKeep = Math.max(1, Number.isFinite(keepLatestTurns) ? Math.floor(keepLatestTurns) : 2);
+  let seenToolTurns = 0;
   const compacted = activeContents.slice();
 
   for (let i = compacted.length - 1; i >= 0; i -= 1) {
@@ -355,8 +358,8 @@ export function compactActiveContentsToolHistory(activeContents) {
     );
     if (!hasFnResponse) continue;
 
-    if (!seenLatestToolResponseTurn) {
-      seenLatestToolResponseTurn = true;
+    seenToolTurns += 1;
+    if (seenToolTurns <= safeKeep) {
       continue;
     }
 
@@ -378,4 +381,71 @@ export function compactActiveContentsToolHistory(activeContents) {
   }
 
   return compacted;
+}
+
+/**
+ * Format already-fetched tool results from earlier failed/timed-out attempts in the same user turn
+ * so failover models inherit gathered facts instead of starting over blind.
+ */
+export function buildRecoveredSearchContext(allSearchResults, maxChars = 12_000) {
+  if (!Array.isArray(allSearchResults) || allSearchResults.length === 0) return '';
+
+  const entries = [];
+  for (const raw of allSearchResults) {
+    if (!raw || typeof raw !== 'object' || raw.ok === false) continue;
+    const item = {};
+    if (raw.query) item.query = cleanText(raw.query, 160);
+    if (raw.title) item.title = cleanText(raw.title, 120);
+    if (raw.url) item.url = cleanText(raw.url, 220);
+    if (typeof raw.content === 'string' && raw.content.trim()) {
+      item.content = raw.content.trim().slice(0, 3_200);
+    }
+    if (Array.isArray(raw.results) && raw.results.length > 0) {
+      item.results = raw.results.slice(0, 6).map((r) => ({
+        title: cleanText(r?.title, 100),
+        ...(r?.url ? { url: cleanText(r.url, 220) } : {}),
+        ...(r?.snippet ? { snippet: cleanText(r.snippet, 220) } : {}),
+        ...(typeof r?.content === 'string' && r.content.trim()
+          ? { content: r.content.trim().slice(0, 1_400) }
+          : {})
+      }));
+    }
+    if (Array.isArray(raw.wikipedia) && raw.wikipedia.length > 0) {
+      item.wikipedia = compactResultArray(raw.wikipedia, 3);
+    }
+    if (raw.web?.results) item.web_results = compactResultArray(raw.web.results, 4);
+    if (raw.news?.results) item.news_results = compactResultArray(raw.news.results, 3);
+    if (Object.keys(item).length > 0) entries.push(item);
+  }
+
+  if (entries.length === 0) return '';
+
+  const chunks = [];
+  let used = 0;
+  for (const entry of entries) {
+    const serialized = JSON.stringify(entry);
+    if (used + serialized.length > maxChars && chunks.length > 0) break;
+    chunks.push(serialized.slice(0, maxChars));
+    used += serialized.length + 1;
+  }
+
+  if (chunks.length === 0) return '';
+  return `[RECOVERED LIVE SEARCH RESULTS ALREADY FETCHED IN THIS TURN — use these exact numbers, specs, and facts first; only call fetch_url/search if something specific is still missing:]\n${chunks.join('\n')}`;
+}
+
+export function appendRecoveredSearchEvidenceToTurns(turns, allSearchResults) {
+  if (!Array.isArray(turns) || turns.length === 0) return turns;
+  const note = buildRecoveredSearchContext(allSearchResults);
+  if (!note) return turns;
+
+  const updated = turns.slice();
+  const lastIdx = updated.length - 1;
+  const lastTurn = updated[lastIdx];
+  if (!lastTurn || !Array.isArray(lastTurn.parts)) return turns;
+
+  updated[lastIdx] = {
+    ...lastTurn,
+    parts: [...lastTurn.parts, { text: note }]
+  };
+  return updated;
 }

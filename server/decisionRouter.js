@@ -6,8 +6,8 @@ export const MAX_DECISION_CANDIDATES = 15;
 export const MAX_DECISION_INPUT_CHARS = 4_200;
 export const MAX_DECISION_RPM_TOKENS = 40_000;
 export const DEFAULT_DECISION_TIMEOUT_MS = 4_000;
-export const MAX_MAIN_CONTENT_CHARS = 4_500;
-export const MAX_FETCH_TOP_CONTENT_CHARS = 2_400;
+export const MAX_MAIN_CONTENT_CHARS = 6_500;
+export const MAX_FETCH_TOP_CONTENT_CHARS = 3_200;
 
 const SCORE_CRITERIA = [
   'Off-topic, spam, login wall, or dead archive',
@@ -64,9 +64,16 @@ function recordDecisionUsage(tokens, now = Date.now()) {
   tpmWindow.push({ ts: now, tokens: Math.max(0, Number(tokens) || 0) });
 }
 
+const DATA_LINE_RE =
+  /(?:\b\d+(?:\.\d+)?\s*(?:GB|MB|KB|GiB|MiB|TiB|TB|B|%)\b|\.(?:gguf|safetensors|bin|pt|onnx|tar\.gz|zip)\b)/i;
+
 function isLinkDenseNavigationLine(line) {
   const trimmed = line.trim();
   if (!trimmed || trimmed.length > 220) return false;
+  // Preserve Markdown table rows and lines carrying file sizes or model artifact names.
+  if ((trimmed.startsWith('|') && trimmed.endsWith('|')) || DATA_LINE_RE.test(trimmed)) {
+    return false;
+  }
   const linkMatches = trimmed.match(/\[[^\]]+\]\([^)]+\)/g) || [];
   if (linkMatches.length >= 3) {
     const plain = trimmed.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[|•·›»/\-\s]+/g, '');
@@ -84,7 +91,7 @@ function tokenizeQuery(query) {
         .toLowerCase()
         .replace(/[^\p{L}\p{N}\s_-]/gu, ' ')
         .split(/\s+/)
-        .filter((word) => word.length >= 3)
+        .filter((word) => word.length >= 2)
     )
   );
 }
@@ -440,7 +447,21 @@ export function distillToolPayloadContent(result, query = '') {
   if (!result || typeof result !== 'object' || result.ok === false) return result;
 
   if (typeof result.content === 'string' && result.content) {
-    const clean = extractMainContentExcerpt(result.content, query || result.title || '', MAX_MAIN_CONTENT_CHARS);
+    // Keep structured JSON/text API dumps intact up to MAX_MAIN_CONTENT_CHARS rather than prose-filtering them.
+    if (result.kind === 'json') {
+      const cleanJson = result.content.length > MAX_MAIN_CONTENT_CHARS
+        ? result.content.slice(0, MAX_MAIN_CONTENT_CHARS)
+        : result.content;
+      return {
+        ...result,
+        content: cleanJson,
+        truncated: Boolean(result.truncated || result.content.length > cleanJson.length)
+      };
+    }
+
+    const urlHint = typeof result.url === 'string' ? result.url.replace(/[/:._-]+/g, ' ') : '';
+    const effectiveQuery = [query, result.title, urlHint].filter(Boolean).join(' ');
+    const clean = extractMainContentExcerpt(result.content, effectiveQuery, MAX_MAIN_CONTENT_CHARS);
     return {
       ...result,
       content: clean,

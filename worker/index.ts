@@ -27,6 +27,7 @@ import {
 } from '../server/openaiCompat.js';
 import {
   MAX_CHAT_HISTORY_MESSAGES,
+  appendRecoveredSearchEvidenceToTurns,
   buildChatContextTurns,
   compactActiveContentsToolHistory,
   compactMessagesSources,
@@ -751,8 +752,9 @@ async function generateReply(
   const searchApiKey = (env.SEARXNG_API_KEY ?? '').trim();
   const searchCoordinator = createDurableSearchCoordinator(env);
   const turnBudget = createTurnSearchBudget();
-  const deadline = Date.now() + 75_000;
+  const deadline = Date.now() + 90_000;
   let lastError = 'No model responded';
+  const gatheredSearchResults: unknown[] = [];
 
   if (keys.length > 0) {
     for (const model of models) {
@@ -766,8 +768,10 @@ async function generateReply(
       )}:generateContent?key=${encodeURIComponent(keys[index] as string)}`;
 
       try {
-        let activeContents: unknown[] = [...contents];
-        const allSearchResults: unknown[] = [];
+        let activeContents: unknown[] = gatheredSearchResults.length > 0
+          ? appendRecoveredSearchEvidenceToTurns(contents, gatheredSearchResults)
+          : [...contents];
+        const allSearchResults: unknown[] = [...gatheredSearchResults];
         let modelUnavailable = false;
 
         for (let round = 0; round < 5; round += 1) {
@@ -791,7 +795,7 @@ async function generateReply(
                 }
               })
             },
-            round === 0 ? 22_000 : 28_000,
+            round === 0 ? 24_000 : 35_000,
             signal
           );
 
@@ -876,6 +880,7 @@ async function generateReply(
                 }
               }
               allSearchResults.push(...batchResults);
+              gatheredSearchResults.push(...batchResults);
               logEvent('gemini_search_batch', {
                 id,
                 model,
@@ -973,10 +978,13 @@ async function generateReply(
   }
 
   if (openAiTargets.length > 0 && Date.now() < deadline && !signal.aborted) {
+    const fallbackTurns = gatheredSearchResults.length > 0
+      ? appendRecoveredSearchEvidenceToTurns(contextTurns, gatheredSearchResults)
+      : contextTurns;
     const fallback = await runOpenAIChatCompletion({
       targets: openAiTargets,
       systemPrompt,
-      contextTurns,
+      contextTurns: fallbackTurns,
       toolDeclarations: ALL_TOOL_DECLARATIONS,
       enableTools: true,
       searchConfig: {
@@ -985,6 +993,7 @@ async function generateReply(
         coordinator: searchCoordinator
       },
       turnBudget,
+      priorSearchResults: gatheredSearchResults,
       decisionApiKey: keys[0] || '',
       deadline,
       signal,
