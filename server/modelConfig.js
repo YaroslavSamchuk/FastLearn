@@ -21,12 +21,12 @@ export const CHAT_MODEL_QUOTA_TIERS = [
   {
     name: 'flash-lite-3.1',
     limit: 10,
-    models: ['gemini-3.1-flash-lite', 'gemma-4-31b-it', 'gemma-4-26b-a4b-it']
+    models: ['gemini-3.1-flash-lite', 'gemma-4-31b-it', 'gemma-4-26b-a4b-it', 'gemini-3.5-flash-lite']
   },
   {
     name: 'gemma-4',
     limit: Infinity,
-    models: ['gemma-4-31b-it', 'gemma-4-26b-a4b-it']
+    models: ['gemma-4-31b-it', 'gemma-4-26b-a4b-it', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite']
   }
 ];
 
@@ -81,8 +81,8 @@ export function getQuotaUsedInWindow(quota) {
 
 /**
  * Selects the ordered model candidates allowed for a user's current 15-hour message index:
- * messages 1-5 -> 3.5-flash-lite (then fallbacks), 6-15 -> 3.1-flash-lite (then gemma-4),
- * 16+ -> gemma-4-31b-it -> gemma-4-26b-a4b-it.
+ * messages 1-5 -> 3.5-flash-lite (then fallbacks), 6-15 -> 3.1-flash-lite (then gemma-4 & 3.5 rescue),
+ * 16+ -> gemma-4-31b-it -> gemma-4-26b-a4b-it (with flash-lite emergency rescue if gemma-4 fails/503s).
  */
 export function selectChatModelsForUsage(models = DEFAULT_GEMINI_MODEL_LIST, usedInWindow = 0) {
   const available = parseModelList(models);
@@ -192,6 +192,14 @@ export function getFastThinkingConfig(model) {
   }
 
   return null;
+}
+
+export function getModelRoundTimeoutMs(model, round = 0, hasMoreModels = false) {
+  const isGemma = /^gemma-4(?:[.-]|$)/i.test(String(model ?? ''));
+  if (round === 0) {
+    return isGemma && hasMoreModels ? 12_000 : 20_000;
+  }
+  return isGemma && hasMoreModels ? 22_000 : 32_000;
 }
 
 export function getChatLanguageInstruction(language) {

@@ -41,6 +41,8 @@ export function getFastThinkingConfig(model: string): {
   thinkingLevel?: never;
 } | null;
 
+export function getModelRoundTimeoutMs(model: string, round?: number, hasMoreModels?: boolean): number;
+
 export function getChatLanguageInstruction(language: 'da' | 'en'): string;
 
 export const MEMORY_TOOL_DECLARATIONS: Array<{

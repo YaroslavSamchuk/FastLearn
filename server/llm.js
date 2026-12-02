@@ -6,6 +6,7 @@ import {
   buildSystemPrompt,
   getFastModelCandidates,
   getFastThinkingConfig,
+  getModelRoundTimeoutMs,
   getThinkingConfig,
   lockLatestUserMessage,
   selectChatModelsForUsage
@@ -235,8 +236,12 @@ export async function streamChatCompletion({
             }
           };
 
-          const roundController = new AbortController();
-          const roundTimeoutMs = Math.max(3_500, Math.min(round === 0 ? 24_000 : 35_000, deadline - Date.now()));
+              const roundController = new AbortController();
+          const hasMoreModels = mIdx < candidateModels.length - 1;
+          const roundTimeoutMs = Math.max(
+            3_500,
+            Math.min(getModelRoundTimeoutMs(model, round, hasMoreModels), deadline - Date.now())
+          );
           const roundTimer = setTimeout(() => roundController.abort(), roundTimeoutMs);
           let res;
           try {

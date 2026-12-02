@@ -17,6 +17,7 @@ import {
   buildSystemPrompt,
   getFastModelCandidates,
   getFastThinkingConfig,
+  getModelRoundTimeoutMs,
   getQuotaUsedInWindow,
   getThinkingConfig,
   lockLatestUserMessage,
@@ -793,7 +794,9 @@ async function generateReply(
   }
 
   if (keys.length > 0) {
-    for (const model of models) {
+    for (let mIdx = 0; mIdx < models.length; mIdx += 1) {
+      const model = models[mIdx] as string;
+      const hasMoreModels = mIdx < models.length - 1;
       for (let index = 0; index < keys.length; index += 1) {
       if (Date.now() > deadline || signal.aborted) break;
 
@@ -831,7 +834,7 @@ async function generateReply(
                 }
               })
             },
-            round === 0 ? 24_000 : 35_000,
+            getModelRoundTimeoutMs(model, round, hasMoreModels),
             signal
           );
 
