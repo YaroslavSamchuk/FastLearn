@@ -4,6 +4,12 @@ export const MAX_CHAT_HISTORY_MESSAGES: number;
 export const MAX_CONTEXT_SOURCES_RECENT: number;
 export const MAX_CONTEXT_SOURCES_OLDER: number;
 export const MAX_SOURCE_HISTORY_TURNS: number;
+export const MAX_ATTACHMENTS_PER_MESSAGE: number;
+export const MAX_ATTACHMENT_NAME_CHARS: number;
+export const MAX_ATTACHMENT_TEXT_CHARS: number;
+export const MAX_ATTACHMENT_BASE64_CHARS: number;
+export const MAX_ATTACHMENT_PREVIEW_CHARS: number;
+export const MAX_BINARY_ATTACHMENT_TURNS: number;
 
 export interface CompactSource {
   site: string;
@@ -11,6 +17,35 @@ export interface CompactSource {
   url?: string;
   note?: string;
 }
+
+export interface ChatAttachmentMeta {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  previewDataUrl?: string;
+  textExcerpt?: string;
+}
+
+export interface ChatAttachmentPayload {
+  name: string;
+  mimeType: string;
+  size: number;
+  dataBase64?: string;
+  textContent?: string;
+}
+
+export interface GeminiPart {
+  text?: string;
+  inlineData?: {
+    mimeType: string;
+    data: string;
+  };
+}
+
+export function isSupportedBinaryAttachmentMime(mimeType: string): boolean;
+export function sanitizeAttachmentMeta(rawAttachments: unknown): ChatAttachmentMeta[];
+export function sanitizeAttachmentPayloads(rawAttachments: unknown): ChatAttachmentPayload[];
 
 export function sanitizeTimeZone(timeZone: unknown): string;
 export function sanitizeCreatedAt(value: unknown): string | undefined;
@@ -21,6 +56,7 @@ export function buildChatContextTurns(
     content: string;
     createdAt?: string;
     sources?: CompactSource[];
+    attachments?: ChatAttachmentPayload[];
   }>,
   options?: {
     language?: 'da' | 'en';
@@ -29,7 +65,7 @@ export function buildChatContextTurns(
     maxMessages?: number;
     nowIso?: string;
   }
-): Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>;
+): Array<{ role: 'user' | 'model'; parts: GeminiPart[] }>;
 
 export function extractSearchDigest(batchResults: unknown[], maxItems?: number): CompactSource[];
 

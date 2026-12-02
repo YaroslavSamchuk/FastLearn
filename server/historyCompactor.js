@@ -8,6 +8,93 @@ export const MAX_CHAT_HISTORY_MESSAGES = 21;
 export const MAX_CONTEXT_SOURCES_RECENT = 8;
 export const MAX_CONTEXT_SOURCES_OLDER = 5;
 export const MAX_SOURCE_HISTORY_TURNS = 5;
+export const MAX_ATTACHMENTS_PER_MESSAGE = 4;
+export const MAX_ATTACHMENT_NAME_CHARS = 140;
+export const MAX_ATTACHMENT_TEXT_CHARS = 20_000;
+export const MAX_ATTACHMENT_BASE64_CHARS = 4_500_000;
+export const MAX_ATTACHMENT_PREVIEW_CHARS = 65_000;
+export const MAX_BINARY_ATTACHMENT_TURNS = 2;
+
+const ALLOWED_BINARY_MIME_RE =
+  /^(image\/(jpeg|png|webp|gif|bmp|heic|heif)|application\/pdf|audio\/(mpeg|mp3|wav|ogg|webm|aac|mp4|m4a|flac)|video\/(mp4|webm|quicktime))$/i;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function sanitizeMimeType(value) {
+  if (typeof value !== 'string') return 'application/octet-stream';
+  const cleaned = value.split(';')[0].trim().toLowerCase().slice(0, 100);
+  return /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(cleaned) ? cleaned : 'application/octet-stream';
+}
+
+export function isSupportedBinaryAttachmentMime(mimeType) {
+  return ALLOWED_BINARY_MIME_RE.test(sanitizeMimeType(mimeType));
+}
+
+export function sanitizeAttachmentMeta(rawAttachments) {
+  if (!Array.isArray(rawAttachments)) return [];
+  const out = [];
+  for (const item of rawAttachments) {
+    if (!item || typeof item !== 'object') continue;
+    const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 80) : '';
+    const name = typeof item.name === 'string' ? item.name.trim().slice(0, MAX_ATTACHMENT_NAME_CHARS) : '';
+    if (!name) continue;
+    const mimeType = sanitizeMimeType(item.mimeType);
+    const size = Number.isFinite(Number(item.size)) && Number(item.size) >= 0 ? Math.floor(Number(item.size)) : 0;
+    const previewDataUrl =
+      typeof item.previewDataUrl === 'string' &&
+      item.previewDataUrl.startsWith('data:image/') &&
+      item.previewDataUrl.length <= MAX_ATTACHMENT_PREVIEW_CHARS
+        ? item.previewDataUrl
+        : undefined;
+    const textExcerpt =
+      typeof item.textExcerpt === 'string' && item.textExcerpt.trim()
+        ? item.textExcerpt.trim().slice(0, 240)
+        : undefined;
+    out.push({
+      id: id || `att_${out.length + 1}`,
+      name,
+      mimeType,
+      size,
+      ...(previewDataUrl ? { previewDataUrl } : {}),
+      ...(textExcerpt ? { textExcerpt } : {})
+    });
+    if (out.length >= MAX_ATTACHMENTS_PER_MESSAGE) break;
+  }
+  return out;
+}
+
+export function sanitizeAttachmentPayloads(rawAttachments) {
+  if (!Array.isArray(rawAttachments)) return [];
+  const out = [];
+  for (const item of rawAttachments) {
+    if (!item || typeof item !== 'object') continue;
+    const name = typeof item.name === 'string' ? item.name.trim().slice(0, MAX_ATTACHMENT_NAME_CHARS) : '';
+    if (!name) continue;
+    const mimeType = sanitizeMimeType(item.mimeType);
+    const size = Number.isFinite(Number(item.size)) && Number(item.size) >= 0 ? Math.floor(Number(item.size)) : 0;
+
+    if (typeof item.textContent === 'string' && item.textContent.trim()) {
+      out.push({
+        name,
+        mimeType,
+        size,
+        textContent: item.textContent.slice(0, MAX_ATTACHMENT_TEXT_CHARS)
+      });
+    } else if (typeof item.dataBase64 === 'string' && item.dataBase64.trim() && isSupportedBinaryAttachmentMime(mimeType)) {
+      const compactBase64 = item.dataBase64.replace(/\s+/g, '');
+      if (compactBase64.length > 0 && compactBase64.length <= MAX_ATTACHMENT_BASE64_CHARS && BASE64_RE.test(compactBase64)) {
+        out.push({
+          name,
+          mimeType,
+          size,
+          dataBase64: compactBase64
+        });
+      }
+    }
+
+    if (out.length >= MAX_ATTACHMENTS_PER_MESSAGE) break;
+  }
+  return out;
+}
 
 export function sanitizeTimeZone(timeZone) {
   if (typeof timeZone !== 'string') return 'UTC';
@@ -92,12 +179,27 @@ export function buildChatContextTurns(
   }
 
   const latestIndex = windowMessages.length - 1;
+  let attachmentTurnsSeenFromEnd = 0;
+  const allowBinaryAt = new Array(windowMessages.length).fill(false);
+  for (let i = windowMessages.length - 1; i >= 0; i -= 1) {
+    const msg = windowMessages[i];
+    if (msg?.role === 'user' && Array.isArray(msg.attachments) && msg.attachments.length > 0) {
+      attachmentTurnsSeenFromEnd += 1;
+      if (attachmentTurnsSeenFromEnd <= MAX_BINARY_ATTACHMENT_TURNS) {
+        allowBinaryAt[i] = true;
+      }
+    }
+  }
+
   return windowMessages.map((message, index) => {
     const isLatestUser = message.role === 'user' && index === latestIndex;
     const rawTime = message.createdAt || (isLatestUser ? nowIso : undefined);
     const stamp = formatMessageTimestamp(rawTime, timeZone);
+    const attachments =
+      message.role === 'user' && Array.isArray(message.attachments) ? message.attachments : [];
 
     let text;
+    const extraParts = [];
     if (message.role === 'assistant') {
       const withSources = formatAssistantContextWithSources(
         message.content,
@@ -105,16 +207,45 @@ export function buildChatContextTurns(
         assistantAges[index] || 1
       );
       text = stamp ? `${stamp}\n${withSources}` : withSources;
-    } else if (isLatestUser) {
-      const stamped = stamp ? `${stamp}\n${message.content}` : message.content;
-      text = typeof lockLatestMessage === 'function' ? lockLatestMessage(stamped, language) : stamped;
     } else {
-      text = stamp ? `${stamp}\n${message.content}` : message.content;
+      const rawContent = typeof message.content === 'string' ? message.content.trim() : '';
+      const fallbackAttachmentText =
+        !rawContent && attachments.length > 0
+          ? `User attached ${attachments.map((att) => att.name || 'file').join(', ')}. Inspect the attached file(s) and reply.`
+          : rawContent;
+
+      const textNotes = [];
+      for (const att of attachments) {
+        if (!att || typeof att !== 'object') continue;
+        if (typeof att.textContent === 'string' && att.textContent.trim()) {
+          extraParts.push({
+            text: `[Attached file: ${att.name || 'file'} (${att.mimeType || 'text/plain'})]\n${att.textContent.slice(0, MAX_ATTACHMENT_TEXT_CHARS)}`
+          });
+        } else if (typeof att.dataBase64 === 'string' && att.dataBase64 && allowBinaryAt[index]) {
+          extraParts.push({
+            inlineData: {
+              mimeType: att.mimeType || 'application/octet-stream',
+              data: att.dataBase64
+            }
+          });
+        } else if (att.name) {
+          textNotes.push(att.name);
+        }
+      }
+
+      const contentWithNote =
+        textNotes.length > 0
+          ? `${fallbackAttachmentText}\n[Earlier attached files: ${textNotes.join(', ')}]`
+          : fallbackAttachmentText;
+      const stamped = stamp ? `${stamp}\n${contentWithNote}` : contentWithNote;
+      text = isLatestUser && typeof lockLatestMessage === 'function'
+        ? lockLatestMessage(stamped, language)
+        : stamped;
     }
 
     return {
       role: message.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text }]
+      parts: [{ text }, ...extraParts]
     };
   });
 }

@@ -7,7 +7,9 @@ import {
   compactMessagesSources,
   extractSearchDigest,
   formatAssistantContextWithSources,
-  formatMessageTimestamp
+  formatMessageTimestamp,
+  sanitizeAttachmentMeta,
+  sanitizeAttachmentPayloads
 } from './historyCompactor.js';
 
 test('extracts deduplicated compact sources capped at 15 items', () => {
@@ -144,4 +146,57 @@ test('keeps 21-message history window, drops orphan leading assistant turn, and 
     formatAssistantContextWithSources('Very old', [{ site: 'example.com', title: 'Old' }], 6),
     'Very old'
   );
+});
+
+test('sanitizes attachments and preserves inlineData only on the latest 2 attachment-bearing turns', () => {
+  const cleanedPayloads = sanitizeAttachmentPayloads([
+    { name: 'shot1.png', mimeType: 'image/png', size: 1024, dataBase64: 'QUJDRA==' },
+    { name: 'notes.txt', mimeType: 'text/plain', size: 12, textContent: 'Hej verden' },
+    { name: 'bad.exe', mimeType: 'application/x-msdownload', size: 500, dataBase64: 'QUJDRA==' }
+  ]);
+  assert.equal(cleanedPayloads.length, 2);
+  assert.equal(cleanedPayloads[0].mimeType, 'image/png');
+  assert.equal(cleanedPayloads[1].textContent, 'Hej verden');
+
+  const meta = sanitizeAttachmentMeta([
+    { id: '1', name: 'shot1.png', mimeType: 'image/png', size: 1024, previewDataUrl: 'data:image/jpeg;base64,QUJD' }
+  ]);
+  assert.equal(meta.length, 1);
+  assert.equal(meta[0].previewDataUrl, 'data:image/jpeg;base64,QUJD');
+
+  const turns = buildChatContextTurns(
+    [
+      {
+        role: 'user',
+        content: 'Old screen',
+        attachments: [{ name: 'old.png', mimeType: 'image/png', size: 100, dataBase64: 'QUJD' }]
+      },
+      { role: 'assistant', content: 'Ok 1' },
+      {
+        role: 'user',
+        content: 'Mid screen',
+        attachments: [{ name: 'mid.png', mimeType: 'image/png', size: 100, dataBase64: 'REVG' }]
+      },
+      { role: 'assistant', content: 'Ok 2' },
+      {
+        role: 'user',
+        content: '',
+        attachments: [
+          { name: 'new.png', mimeType: 'image/png', size: 100, dataBase64: 'R0hJ' },
+          { name: 'spec.md', mimeType: 'text/markdown', size: 25, textContent: '# Spec' }
+        ]
+      }
+    ],
+    { language: 'da', timeZone: 'UTC' }
+  );
+
+  // Oldest attachment turn drops binary inlineData and leaves filename note.
+  assert.equal(turns[0].parts.length, 1);
+  assert.match(turns[0].parts[0].text, /Earlier attached files: old\.png/);
+
+  // Latest 2 attachment-bearing turns retain inlineData.
+  assert.deepEqual(turns[2].parts[1], { inlineData: { mimeType: 'image/png', data: 'REVG' } });
+  assert.match(turns[4].parts[0].text, /User attached new\.png, spec\.md/);
+  assert.deepEqual(turns[4].parts[1], { inlineData: { mimeType: 'image/png', data: 'R0hJ' } });
+  assert.match(turns[4].parts[2].text, /\[Attached file: spec\.md \(text\/markdown\)\]\n# Spec/);
 });

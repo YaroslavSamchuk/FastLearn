@@ -1,4 +1,4 @@
-import type { CompactSource } from './historyCompactor.js';
+import type { CompactSource, GeminiPart } from './historyCompactor.js';
 import type { SearchCoordinator, TurnSearchBudget } from './searchRouter.js';
 
 export const DEFAULT_GROQ_MODELS: string[];
@@ -32,8 +32,11 @@ export function convertGeminiToolsToOpenAI(
 
 export function buildOpenAIMessages(
   systemPrompt: string,
-  contextTurns: Array<{ role: string; parts: Array<{ text?: string }> }>
-): Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  contextTurns: Array<{ role: string; parts: GeminiPart[] }>
+): Array<{
+  role: 'system' | 'user' | 'assistant';
+  content: string | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>;
+}>;
 
 export function stripThinkingTags(rawText: string): string;
 export function getOpenAIReasoningParams(
@@ -45,7 +48,7 @@ export function getOpenAIReasoningParams(
 export function runOpenAIChatCompletion(options: {
   targets: OpenAIProviderTarget[];
   systemPrompt: string;
-  contextTurns: Array<{ role: string; parts: Array<{ text?: string }> }>;
+  contextTurns: Array<{ role: string; parts: GeminiPart[] }>;
   toolDeclarations?: Array<{ name: string; description?: string; parameters?: Record<string, unknown> }>;
   enableTools?: boolean;
   searchConfig?: {

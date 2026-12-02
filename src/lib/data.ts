@@ -1,18 +1,32 @@
 // language: TypeScript, file: src/lib/data.ts, target: Web
 
-import { AppData, Chat, CompactSource, Language, Message, Quota, UserMemories, WordVaultItem } from '../types.ts';
-import { compactMessagesSources, sanitizeMessageSources } from '../../server/historyCompactor.js';
+import {
+  AppData,
+  Chat,
+  ChatAttachmentMeta,
+  CompactSource,
+  Language,
+  Message,
+  Quota,
+  UserMemories,
+  WordVaultItem
+} from '../types.ts';
+import {
+  compactMessagesSources,
+  sanitizeAttachmentMeta,
+  sanitizeMessageSources
+} from '../../server/historyCompactor.js';
 import {
   DEFAULT_PLAYBACK_SPEEDS,
   DEFAULT_VOICES,
   normalizePlaybackSpeeds,
   normalizeVoices
 } from '../../server/ttsConfig.js';
-import { MAX_FACTS_PER_SCOPE } from '../../server/modelConfig.js';
+import { MAX_FACTS_PER_SCOPE, USER_DAILY_MESSAGE_LIMIT } from '../../server/modelConfig.js';
 import { log } from './logger';
 import { readJson, storageKeys, writeJson } from './storage';
 
-export const DAILY_LIMIT = 30;
+export const DAILY_LIMIT = USER_DAILY_MESSAGE_LIMIT;
 export const RESET_HOURS = 15;
 const MAX_MESSAGES_PER_CHAT = 300;
 const MAX_CHATS = 60;
@@ -58,14 +72,21 @@ export function createChat(language: Language, userId = 'local'): Chat {
   };
 }
 
-export function createUserMessage(chatId: string, content: string, userId = 'local'): Message {
+export function createUserMessage(
+  chatId: string,
+  content: string,
+  userId = 'local',
+  attachments?: ChatAttachmentMeta[]
+): Message {
+  const cleanedAttachments = sanitizeAttachmentMeta(attachments);
   return {
     _id: newMessageId(),
     chatId,
     userId,
     role: 'user',
     content,
-    createdAt: new Date().toISOString()
+    createdAt: new Date().toISOString(),
+    ...(cleanedAttachments.length > 0 ? { attachments: cleanedAttachments } : {})
   };
 }
 
@@ -99,12 +120,18 @@ export function normalizeQuota(input?: Partial<Quota> | null): Quota {
     };
   }
 
-  const limit = Math.max(1, Number(input.limit) || DAILY_LIMIT);
-  const remaining = Math.max(0, Math.min(limit, Number(input.remaining)));
+  const rawLimit = Number(input.limit);
+  const rawRemaining = Number(input.remaining);
+  const hasLimitChange = Number.isFinite(rawLimit) && rawLimit > 0 && Math.floor(rawLimit) !== DAILY_LIMIT;
+  const remaining = Number.isFinite(rawRemaining)
+    ? hasLimitChange
+      ? Math.max(0, Math.min(DAILY_LIMIT, DAILY_LIMIT - Math.max(0, Math.floor(rawLimit) - Math.floor(rawRemaining))))
+      : Math.max(0, Math.min(DAILY_LIMIT, Math.floor(rawRemaining)))
+    : DAILY_LIMIT;
 
   return {
-    remaining: Number.isFinite(remaining) ? remaining : limit,
-    limit,
+    remaining,
+    limit: DAILY_LIMIT,
     resetAt: input.resetAt as string
   };
 }
@@ -165,16 +192,19 @@ function normalizeMessage(value: unknown, chatId: string): Message | null {
   if (!value || typeof value !== 'object') return null;
   const message = value as Record<string, unknown>;
   if (message.role !== 'user' && message.role !== 'assistant') return null;
-  if (typeof message.content !== 'string' || !message.content.trim()) return null;
+  const content = typeof message.content === 'string' ? message.content.trim() : '';
+  const attachments = message.role === 'user' ? sanitizeAttachmentMeta(message.attachments) : [];
+  if (!content && attachments.length === 0) return null;
   const sources = message.role === 'assistant' ? sanitizeMessageSources(message.sources) : [];
   return {
     _id: typeof message._id === 'string' ? message._id : newMessageId(),
     chatId,
     userId: typeof message.userId === 'string' ? message.userId : 'local',
     role: message.role,
-    content: message.content.trim(),
+    content,
     createdAt: typeof message.createdAt === 'string' ? message.createdAt : new Date().toISOString(),
-    ...(sources.length > 0 ? { sources } : {})
+    ...(sources.length > 0 ? { sources } : {}),
+    ...(attachments.length > 0 ? { attachments } : {})
   };
 }
 

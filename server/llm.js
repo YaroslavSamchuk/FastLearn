@@ -162,12 +162,29 @@ export async function streamChatCompletion({
     ...contextTurns
   ];
 
+  const hasBinaryAttachments = Array.isArray(messages) && messages.some(
+    (msg) =>
+      msg?.role === 'user' &&
+      Array.isArray(msg.attachments) &&
+      msg.attachments.some((att) => Boolean(att?.dataBase64))
+  );
+  const hasNonImageBinary = Array.isArray(messages) && messages.some(
+    (msg) =>
+      msg?.role === 'user' &&
+      Array.isArray(msg.attachments) &&
+      msg.attachments.some(
+        (att) => Boolean(att?.dataBase64) && !String(att?.mimeType || '').startsWith('image/')
+      )
+  );
+
   // Ordered model candidates selected for this user's current 15-hour message tier.
   const configuredModels = (process.env.GEMINI_MODELS || DEFAULT_GEMINI_MODELS)
     .split(',')
     .map((model) => model.trim())
     .filter(Boolean);
-  const candidateModels = selectChatModelsForUsage(configuredModels, usedInWindow);
+  const candidateModels = selectChatModelsForUsage(configuredModels, usedInWindow, {
+    hasNonImageBinary
+  });
 
   // Get ordered keys starting with the NEXT key in line for this new request
   const requestKeys = keyRotator.getKeysForRequest();
@@ -240,7 +257,10 @@ export async function streamChatCompletion({
           const hasMoreModels = mIdx < candidateModels.length - 1;
           const roundTimeoutMs = Math.max(
             3_500,
-            Math.min(getModelRoundTimeoutMs(model, round, hasMoreModels), deadline - Date.now())
+            Math.min(
+              getModelRoundTimeoutMs(model, round, hasMoreModels, hasBinaryAttachments),
+              deadline - Date.now()
+            )
           );
           const roundTimer = setTimeout(() => roundController.abort(), roundTimeoutMs);
           let res;

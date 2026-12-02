@@ -191,3 +191,24 @@ test('applies 4k reasoning token cap on OpenRouter and medium effort on Groq/Cer
   });
   assert.deepEqual(getOpenAIReasoningParams('groq', 'llama-3.3-70b-versatile', 'chat'), {});
 });
+
+test('buildOpenAIMessages preserves image inlineData as OpenAI image_url parts', () => {
+  const messages = buildOpenAIMessages('System', [
+    {
+      role: 'user',
+      parts: [
+        { text: 'Check this screenshot' },
+        { inlineData: { mimeType: 'image/png', data: 'QUJD' } }
+      ]
+    }
+  ]);
+
+  assert.equal(messages.length, 2);
+  assert.deepEqual(messages[1], {
+    role: 'user',
+    content: [
+      { type: 'text', text: 'Check this screenshot' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,QUJD' } }
+    ]
+  });
+});

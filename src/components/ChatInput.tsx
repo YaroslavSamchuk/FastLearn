@@ -1,12 +1,13 @@
 // language: TypeScript (React), file: src/components/ChatInput.tsx, target: Web / Mobile Browser
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Plus, Square, X } from 'lucide-react';
 import { Language } from '../types.ts';
 import { haptic } from '../utils/haptics.ts';
-import { formatResetAt } from '../lib/data.ts';
+import { MAX_ATTACHMENTS, formatAttachmentSize } from '../utils/attachments.ts';
+import { DAILY_LIMIT, formatResetAt } from '../lib/data.ts';
 
 interface ChatInputProps {
-  onSend: (text: string) => void;
+  onSend: (text: string, files: File[]) => void;
   onAbort?: () => void;
   disabled?: boolean;
   language: Language;
@@ -22,19 +23,13 @@ function getFileKey(file: File): string {
   return `${file.name}:${file.size}:${file.lastModified}`;
 }
 
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 export const ChatInput: React.FC<ChatInputProps> = ({
   onSend,
   onAbort,
   disabled,
   language,
-  remainingMessages = 30,
-  dailyLimit = 30,
+  remainingMessages = DAILY_LIMIT,
+  dailyLimit = DAILY_LIMIT,
   resetAt,
   isLoggedIn = false,
   onLogin,
@@ -61,18 +56,24 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     if (picked.length === 0) return;
 
     haptic.tap();
-    setAttachedFiles((previous) => {
-      const seen = new Set(previous.map(getFileKey));
-      const next = [...previous];
-      for (const file of picked) {
-        const key = getFileKey(file);
-        if (!seen.has(key)) {
-          seen.add(key);
-          next.push(file);
-        }
+    const seen = new Set(attachedFiles.map(getFileKey));
+    const next = [...attachedFiles];
+    let hitCap = false;
+    for (const file of picked) {
+      if (next.length >= MAX_ATTACHMENTS) {
+        hitCap = true;
+        break;
       }
-      return next;
-    });
+      const key = getFileKey(file);
+      if (!seen.has(key)) {
+        seen.add(key);
+        next.push(file);
+      }
+    }
+    if (hitCap) {
+      onShowToast?.(`Максимум ${MAX_ATTACHMENTS} файли за одне повідомлення`, 'info');
+    }
+    setAttachedFiles(next);
   };
 
   const handleRemoveFile = (target: File) => {
@@ -81,25 +82,33 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setAttachedFiles((previous) => previous.filter((file) => getFileKey(file) !== targetKey));
   };
 
+  const previewUrls = useMemo(
+    () =>
+      attachedFiles.map((file) =>
+        file.type.startsWith('image/') ? URL.createObjectURL(file) : null
+      ),
+    [attachedFiles]
+  );
+
+  useEffect(() => {
+    return () => {
+      for (const url of previewUrls) {
+        if (url) URL.revokeObjectURL(url);
+      }
+    };
+  }, [previewUrls]);
+
+  const canSend = (text.trim().length > 0 || attachedFiles.length > 0) && !isInputBlocked;
+
   const handleSubmit = (event?: React.FormEvent) => {
     event?.preventDefault();
-    if (isInputBlocked) return;
+    if (!canSend) return;
 
-    if (!text.trim()) {
-      if (attachedFiles.length > 0) {
-        haptic.warning();
-        onShowToast?.('Введіть текст — надсилання файлів на ШІ ще не підключено', 'info');
-      }
-      return;
-    }
-
-    if (attachedFiles.length > 0) {
-      onShowToast?.('Надіслано лише текст — сервер ще не приймає файли', 'info');
-    }
-
+    const filesToSend = attachedFiles;
     haptic.send();
-    onSend(text.trim());
+    onSend(text.trim(), filesToSend);
     setText('');
+    setAttachedFiles([]);
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
@@ -190,16 +199,23 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         >
           {attachedFiles.length > 0 && (
             <div className="flex flex-wrap gap-1.5 border-b border-black/[0.06] pb-1.5 dark:border-white/[0.06]">
-              {attachedFiles.map((file) => (
+              {attachedFiles.map((file, index) => (
                 <div
                   key={getFileKey(file)}
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-black/[0.1] bg-[#f6f5f1] py-1 pl-2 pr-1 text-[12px] text-[#1c1917] dark:border-white/[0.1] dark:bg-[#161513] dark:text-[#efede8]"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-black/[0.1] bg-[#f6f5f1] py-1 pl-1.5 pr-1 text-[12px] text-[#1c1917] dark:border-white/[0.1] dark:bg-[#161513] dark:text-[#efede8]"
                 >
-                  <span className="max-w-[160px] truncate font-medium sm:max-w-[220px]">
+                  {previewUrls[index] && (
+                    <img
+                      src={previewUrls[index]}
+                      alt=""
+                      className="h-5 w-5 shrink-0 rounded object-cover"
+                    />
+                  )}
+                  <span className="max-w-[140px] truncate pl-0.5 font-medium sm:max-w-[200px]">
                     {file.name}
                   </span>
                   <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#736d65] dark:text-[#8a847c]">
-                    {formatFileSize(file.size)}
+                    {formatAttachmentSize(file.size)}
                   </span>
                   <button
                     type="button"
@@ -277,9 +293,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               ) : (
                 <button
                   type="submit"
-                  disabled={!text.trim() || isInputBlocked}
+                  disabled={!canSend}
                   className={`flex h-9 w-9 items-center justify-center rounded-lg transition-[background-color,color,transform] duration-150 ease-unslop ${
-                    text.trim() && !isInputBlocked
+                    canSend
                       ? 'bg-amber-500 text-[#1c1917] hover:bg-amber-400 active:scale-[0.97]'
                       : 'cursor-not-allowed bg-black/[0.06] text-[#736d65] dark:bg-white/[0.06] dark:text-[#8a847c]'
                   }`}

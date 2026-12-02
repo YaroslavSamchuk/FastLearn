@@ -20,7 +20,8 @@ export function getQuotaUsedInWindow(quota: { remaining?: number; limit?: number
 
 export function selectChatModelsForUsage(
   models?: string[] | string,
-  usedInWindow?: number
+  usedInWindow?: number,
+  options?: { hasNonImageBinary?: boolean }
 ): string[];
 
 export function getFastModelCandidates(models?: string[] | string, limit?: number): string[];
@@ -41,7 +42,12 @@ export function getFastThinkingConfig(model: string): {
   thinkingLevel?: never;
 } | null;
 
-export function getModelRoundTimeoutMs(model: string, round?: number, hasMoreModels?: boolean): number;
+export function getModelRoundTimeoutMs(
+  model: string,
+  round?: number,
+  hasMoreModels?: boolean,
+  hasBinaryAttachments?: boolean
+): number;
 
 export function getChatLanguageInstruction(language: 'da' | 'en'): string;
 

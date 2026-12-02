@@ -51,7 +51,7 @@ test('allocates exact per-user message tiers across 3.5-flash-lite (5), 3.1-flas
       'gemini-3.5-flash-lite'
     ]);
   }
-  for (const used of [15, 29]) {
+  for (const used of [15, 99]) {
     assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, used), [
       'gemma-4-31b-it',
       'gemma-4-26b-a4b-it',
@@ -61,23 +61,39 @@ test('allocates exact per-user message tiers across 3.5-flash-lite (5), 3.1-flas
   }
 
   assert.equal(getModelRoundTimeoutMs('gemma-4-31b-it', 0, true), 12_000);
+  assert.equal(getModelRoundTimeoutMs('gemma-4-31b-it', 0, true, true), 20_000);
   assert.equal(getModelRoundTimeoutMs('gemma-4-26b-a4b-it', 0, false), 20_000);
   assert.equal(getModelRoundTimeoutMs('gemini-3.1-flash-lite', 0, true), 20_000);
 
+  assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, 40, { hasNonImageBinary: true }), [
+    'gemini-3.1-flash-lite',
+    'gemini-3.5-flash-lite',
+    'gemma-4-31b-it',
+    'gemma-4-26b-a4b-it'
+  ]);
+
   const fresh = normalizeServerQuota(null, 1_000_000);
-  assert.equal(fresh.remaining, 30);
-  assert.equal(fresh.limit, 30);
+  assert.equal(fresh.remaining, 100);
+  assert.equal(fresh.limit, 100);
   assert.equal(fresh.reset, true);
   assert.equal(getQuotaUsedInWindow(fresh), 0);
 
-  const expired = normalizeServerQuota({ remaining: 2, limit: 30, resetAt: new Date(900_000).toISOString() }, 1_000_000);
-  assert.equal(expired.remaining, 30);
+  const expired = normalizeServerQuota({ remaining: 2, limit: 100, resetAt: new Date(900_000).toISOString() }, 1_000_000);
+  assert.equal(expired.remaining, 100);
+  assert.equal(expired.limit, 100);
   assert.equal(expired.reset, true);
 
-  const active = normalizeServerQuota({ remaining: 22, limit: 30, resetAt: new Date(2_000_000).toISOString() }, 1_000_000);
-  assert.equal(active.remaining, 22);
+  const active = normalizeServerQuota({ remaining: 92, limit: 100, resetAt: new Date(2_000_000).toISOString() }, 1_000_000);
+  assert.equal(active.remaining, 92);
+  assert.equal(active.limit, 100);
   assert.equal(active.reset, false);
   assert.equal(getQuotaUsedInWindow(active), 8);
+
+  const upgraded = normalizeServerQuota({ remaining: 22, limit: 30, resetAt: new Date(2_000_000).toISOString() }, 1_000_000);
+  assert.equal(upgraded.remaining, 92);
+  assert.equal(upgraded.limit, 100);
+  assert.equal(upgraded.reset, true);
+  assert.equal(getQuotaUsedInWindow(upgraded), 8);
 });
 
 test('uses supported thinking settings for Gemma 4 and legacy Gemini models', () => {

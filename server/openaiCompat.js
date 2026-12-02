@@ -230,15 +230,45 @@ export function buildOpenAIMessages(systemPrompt, contextTurns) {
   for (const turn of Array.isArray(contextTurns) ? contextTurns : []) {
     if (!turn || typeof turn !== 'object') continue;
     const role = turn.role === 'model' ? 'assistant' : 'user';
-    const text = Array.isArray(turn.parts)
-      ? turn.parts
-          .filter((part) => part && typeof part.text === 'string')
-          .map((part) => part.text)
-          .join('\n')
-          .trim()
-      : '';
-    if (!text) continue;
-    messages.push({ role, content: text });
+    const parts = Array.isArray(turn.parts) ? turn.parts : [];
+    const textParts = [];
+    const imageParts = [];
+
+    for (const part of parts) {
+      if (!part || typeof part !== 'object') continue;
+      if (typeof part.text === 'string' && part.text.trim()) {
+        textParts.push(part.text.trim());
+      } else if (
+        role === 'user' &&
+        part.inlineData &&
+        typeof part.inlineData === 'object' &&
+        typeof part.inlineData.data === 'string' &&
+        part.inlineData.data
+      ) {
+        const mimeType = typeof part.inlineData.mimeType === 'string' ? part.inlineData.mimeType : '';
+        if (mimeType.startsWith('image/')) {
+          imageParts.push({
+            type: 'image_url',
+            image_url: { url: `data:${mimeType};base64,${part.inlineData.data}` }
+          });
+        } else if (mimeType) {
+          textParts.push(`[Attached binary file: ${mimeType}]`);
+        }
+      }
+    }
+
+    const joinedText = textParts.join('\n').trim();
+    if (role === 'user' && imageParts.length > 0) {
+      messages.push({
+        role,
+        content: [
+          ...(joinedText ? [{ type: 'text', text: joinedText }] : []),
+          ...imageParts
+        ]
+      });
+    } else if (joinedText) {
+      messages.push({ role, content: joinedText });
+    }
   }
   return messages;
 }

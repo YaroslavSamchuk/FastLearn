@@ -13,6 +13,8 @@ import {
 import {
   MAX_CHAT_HISTORY_MESSAGES,
   compactMessagesSources,
+  sanitizeAttachmentMeta,
+  sanitizeAttachmentPayloads,
   sanitizeCreatedAt,
   sanitizeMessageSources,
   sanitizeTimeZone
@@ -55,7 +57,7 @@ const MAX_TOTAL_CHARS = 42_000;
 const MAX_TTS_CHARS = 1_200;
 
 app.use(cors());
-app.use(express.json({ limit: '64kb' }));
+app.use(express.json({ limit: '16mb' }));
 
 const SESSION_COOKIE = 'fastlearn_session';
 const SESSION_DAYS = 30;
@@ -181,9 +183,11 @@ function parseMessages(value) {
     if (!item || typeof item !== 'object') continue;
     const role = item.role === 'assistant' ? 'assistant' : item.role === 'user' ? 'user' : null;
     const content = cleanString(item.content, MAX_MESSAGE_CHARS);
-    if (!role || !content) continue;
+    const attachments = role === 'user' ? sanitizeAttachmentPayloads(item.attachments) : [];
+    if (!role || (!content && attachments.length === 0)) continue;
     const createdAt = sanitizeCreatedAt(item.createdAt);
     const entry = { role, content, ...(createdAt ? { createdAt } : {}) };
+    if (attachments.length > 0) entry.attachments = attachments;
     if (role === 'assistant') {
       const sources = sanitizeMessageSources(item.sources);
       if (sources.length > 0) entry.sources = sources;
@@ -440,7 +444,15 @@ app.put('/api/workspace', requireAuth, async (req, res, next) => {
             if (!Array.isArray(list)) continue;
             compacted[chatId] = compactMessagesSources(
               list.slice(-300).map((message) => {
-                if (!message || typeof message !== 'object' || message.role !== 'assistant') return message;
+                if (!message || typeof message !== 'object') return message;
+                if (message.role === 'user') {
+                  const attachments = sanitizeAttachmentMeta(message.attachments);
+                  if (attachments.length > 0) return { ...message, attachments };
+                  const copy = { ...message };
+                  delete copy.attachments;
+                  return copy;
+                }
+                if (message.role !== 'assistant') return message;
                 const sources = sanitizeMessageSources(message.sources);
                 if (sources.length > 0) return { ...message, sources };
                 const copy = { ...message };

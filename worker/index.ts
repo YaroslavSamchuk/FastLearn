@@ -36,9 +36,12 @@ import {
   compactActiveContentsToolHistory,
   compactMessagesSources,
   extractSearchDigest,
+  sanitizeAttachmentMeta,
+  sanitizeAttachmentPayloads,
   sanitizeCreatedAt,
   sanitizeMessageSources,
   sanitizeTimeZone,
+  type ChatAttachmentPayload,
   type CompactSource
 } from '../server/historyCompactor.js';
 import {
@@ -220,6 +223,12 @@ export class MongoDatabase extends DurableObject<Env> {
       return Response.json({ result });
     } catch (error) {
       console.error('[mongo] operation failed', error);
+      // Reset cached MongoClient promise so dropped/stale Atlas sockets reconnect cleanly.
+      const brokenClient = this.clientPromise;
+      this.clientPromise = undefined;
+      if (brokenClient) {
+        brokenClient.then((client) => client.close().catch(() => {})).catch(() => {});
+      }
       return Response.json({ error: 'Database operation failed' }, { status: 500 });
     }
   }
@@ -231,6 +240,7 @@ const MAX_MESSAGES = MAX_CHAT_HISTORY_MESSAGES;
 const MAX_MESSAGE_CHARS = 6_000;
 const MAX_TOTAL_CHARS = 42_000;
 const MAX_BODY_CHARS = 160_000;
+const MAX_CHAT_BODY_CHARS = 16_000_000;
 const MAX_MEMORY_ITEMS = MAX_FACTS_PER_SCOPE;
 const MAX_MEMORY_CHARS = 220;
 const MAX_TTS_CHARS = 1_200;
@@ -248,6 +258,7 @@ interface ClientMessage {
   content: string;
   createdAt?: string;
   sources?: CompactSource[];
+  attachments?: ChatAttachmentPayload[];
 }
 
 interface UserMemories {
@@ -307,15 +318,35 @@ const SESSION_COOKIE = 'fastlearn_session';
 const SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
 
 async function mongoCommand<T>(env: Env, command: MongoCommand): Promise<T> {
-  const stub = env.MONGO.get(env.MONGO.idFromName('fastlearn-mongo'));
-  const response = await stub.fetch('https://mongo.internal/execute', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(command)
-  });
-  if (!response.ok) throw new HttpError(503, 'MongoDB is unavailable');
-  const payload = await response.json() as { result: T };
-  return payload.result;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const stub = env.MONGO.get(env.MONGO.idFromName('fastlearn-mongo'));
+      const response = await stub.fetch('https://mongo.internal/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(command)
+      });
+      if (!response.ok) {
+        if (attempt === 0 && response.status >= 500) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          continue;
+        }
+        throw new HttpError(503, 'MongoDB is unavailable');
+      }
+      const payload = (await response.json()) as { result: T };
+      return payload.result;
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      lastError = error;
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        continue;
+      }
+    }
+  }
+  const reason = lastError instanceof Error ? lastError.message : String(lastError || 'unknown error');
+  throw new HttpError(503, `Database temporarily unavailable (${reason.slice(0, 120)})`);
 }
 
 function createDurableSearchCoordinator(env: Env): SearchCoordinator {
@@ -475,7 +506,7 @@ async function requireAuthenticatedUser(request: Request, env: Env): Promise<Sto
 }
 
 function emptyWorkspace(ownerId: string): Workspace {
-  const resetAt = new Date(Date.now() + 15 * 60 * 60 * 1000).toISOString();
+  const initialQuota = normalizeServerQuota(null);
   return {
     ownerId,
     theme: 'dark',
@@ -492,7 +523,11 @@ function emptyWorkspace(ownerId: string): Workspace {
       da: ['Вивчає розмовну данську для повсякденного спілкування.'],
       en: ['Практикує природну англійську для роботи та подорожей.']
     },
-    quota: { remaining: 30, limit: 30, resetAt },
+    quota: {
+      remaining: initialQuota.remaining,
+      limit: initialQuota.limit,
+      resetAt: initialQuota.resetAt
+    },
     activeChatId: { da: null, en: null }
   };
 }
@@ -559,14 +594,14 @@ function rotate<T>(items: T[]): T[] {
   return [...items.slice(start), ...items.slice(0, start)];
 }
 
-async function readJsonBody(request: Request): Promise<unknown> {
+async function readJsonBody(request: Request, maxChars = MAX_BODY_CHARS): Promise<unknown> {
   const contentType = request.headers.get('content-type') ?? '';
   if (!contentType.includes('application/json')) {
     throw new HttpError(415, 'Expected an application/json request body');
   }
 
   const raw = await request.text();
-  if (raw.length > MAX_BODY_CHARS) {
+  if (raw.length > maxChars) {
     throw new HttpError(413, 'Request body is too large');
   }
 
@@ -608,14 +643,16 @@ function parseMessages(value: unknown): ClientMessage[] {
     const record = item as Record<string, unknown>;
     const role = record.role === 'assistant' ? 'assistant' : record.role === 'user' ? 'user' : null;
     const content = cleanString(record.content, MAX_MESSAGE_CHARS);
-    if (!role || !content) continue;
+    const attachments = role === 'user' ? sanitizeAttachmentPayloads(record.attachments) : [];
+    if (!role || (!content && attachments.length === 0)) continue;
     const createdAt = sanitizeCreatedAt(record.createdAt);
     const sources = role === 'assistant' ? sanitizeMessageSources(record.sources) : [];
     cleaned.push({
       role,
       content,
       ...(createdAt ? { createdAt } : {}),
-      ...(sources.length > 0 ? { sources } : {})
+      ...(sources.length > 0 ? { sources } : {}),
+      ...(attachments.length > 0 ? { attachments } : {})
     });
   }
 
@@ -768,8 +805,21 @@ async function generateReply(
     );
   }
 
-  const models = selectChatModelsForUsage(getModels(env), usedInWindow);
-  logEvent('chat_model_tier', { id, usedInWindow, models });
+  const hasBinaryAttachments = messages.some(
+    (msg) =>
+      msg.role === 'user' &&
+      Array.isArray(msg.attachments) &&
+      msg.attachments.some((att) => Boolean(att.dataBase64))
+  );
+  const hasNonImageBinary = messages.some(
+    (msg) =>
+      msg.role === 'user' &&
+      Array.isArray(msg.attachments) &&
+      msg.attachments.some((att) => Boolean(att.dataBase64) && !att.mimeType.startsWith('image/'))
+  );
+
+  const models = selectChatModelsForUsage(getModels(env), usedInWindow, { hasNonImageBinary });
+  logEvent('chat_model_tier', { id, usedInWindow, models, hasBinaryAttachments });
   const { systemPrompt, contextTurns, contents } = buildContents(messages, language, memories, timeZone);
   const searchServers = parseSearchServers(env.SEARXNG_URLS);
   const searchApiKey = (env.SEARXNG_API_KEY ?? '').trim();
@@ -834,7 +884,7 @@ async function generateReply(
                 }
               })
             },
-            getModelRoundTimeoutMs(model, round, hasMoreModels),
+            getModelRoundTimeoutMs(model, round, hasMoreModels, hasBinaryAttachments),
             signal
           );
 
@@ -1590,7 +1640,7 @@ async function synthesizeSpeech(
 
 async function handleChat(request: Request, env: Env, id: string, user: StoredUser): Promise<Response> {
   if (request.method !== 'POST') throw new HttpError(405, 'Use POST for /api/chat');
-  const body = (await readJsonBody(request)) as Record<string, unknown> | null;
+  const body = (await readJsonBody(request, MAX_CHAT_BODY_CHARS)) as Record<string, unknown> | null;
   if (!body || typeof body !== 'object') throw new HttpError(400, 'Request body must be an object');
 
   const language = body.language === 'en' ? 'en' : 'da';
@@ -2308,7 +2358,8 @@ async function handleWorkspace(request: Request, env: Env, user: StoredUser): Pr
           const item = message as Record<string, unknown>;
           if (item.role !== 'assistant' && item.role !== 'user') return [];
           const content = cleanString(item.content, MAX_MESSAGE_CHARS);
-          if (!content) return [];
+          const attachments = item.role === 'user' ? sanitizeAttachmentMeta(item.attachments) : [];
+          if (!content && attachments.length === 0) return [];
           const sources = item.role === 'assistant' ? sanitizeMessageSources(item.sources) : [];
           return [{
             _id: cleanString(item._id, 160),
@@ -2317,7 +2368,8 @@ async function handleWorkspace(request: Request, env: Env, user: StoredUser): Pr
             role: item.role,
             content,
             createdAt: cleanString(item.createdAt, 40) || new Date().toISOString(),
-            ...(sources.length > 0 ? { sources } : {})
+            ...(sources.length > 0 ? { sources } : {}),
+            ...(attachments.length > 0 ? { attachments } : {})
           }];
         })
       );
@@ -2437,10 +2489,13 @@ export default {
       return response;
     } catch (error) {
       const status = error instanceof HttpError ? error.status : 500;
+      const errorDetail = error instanceof Error ? error.message.slice(0, 180) : String(error).slice(0, 180);
       const message =
         error instanceof HttpError
           ? error.message
-          : 'The server hit an unexpected error. Check the Worker logs.';
+          : errorDetail
+            ? `Unexpected server error: ${errorDetail}`
+            : 'The server hit an unexpected error. Check the Worker logs.';
 
       logEvent('request_error', {
         id,
@@ -2448,7 +2503,8 @@ export default {
         path: url.pathname,
         status,
         ms: Date.now() - started,
-        error: error instanceof Error ? error.message : String(error)
+        error: error instanceof Error ? error.message : String(error),
+        ...(error instanceof Error && error.stack ? { stack: error.stack.slice(0, 500) } : {})
       });
 
       return json({ error: message }, status);

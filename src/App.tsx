@@ -2,6 +2,8 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Chat,
+  ChatAttachmentPayload,
+  ChatTurn,
   Language,
   MemoryToolEvent,
   Message,
@@ -35,6 +37,7 @@ import { useAudio } from './hooks/useAudio.ts';
 import { usePwaInstall } from './hooks/usePwaInstall.ts';
 import { useToast } from './hooks/useToast.ts';
 import { haptic } from './utils/haptics.ts';
+import { payloadFromMetaFallback, prepareAttachmentsForSend } from './utils/attachments.ts';
 import { parseAssistantMessage } from './utils/messageSections.ts';
 import {
   ApiError,
@@ -172,6 +175,7 @@ const AppContent: React.FC = () => {
   const healthCheckedRef = useRef(false);
   const skipNextWorkspaceSaveRef = useRef(false);
   const renamedChatIdsRef = useRef<Set<string>>(new Set());
+  const sessionAttachmentsRef = useRef<Map<string, ChatAttachmentPayload[]>>(new Map());
 
   const { toasts, showToast, dismissToast } = useToast();
   const {
@@ -740,9 +744,9 @@ const AppContent: React.FC = () => {
     [activeChatId, clearSelection, isSending, showToast, stop]
   );
 
-  const handleSendMessage = async (rawText: string) => {
+  const handleSendMessage = async (rawText: string, files: File[] = []) => {
     const text = rawText.trim();
-    if (!text || isSending || sendingRef.current) return;
+    if ((!text && files.length === 0) || isSending || sendingRef.current) return;
     if (!user) {
       handleGoogleLogin();
       return;
@@ -770,22 +774,66 @@ const AppContent: React.FC = () => {
     setStreamingContent('');
     setStreamingChatId(chatId);
 
-    const userMessage = createUserMessage(chatId, text, user.id);
-    const history = compactMessagesSources(
-      [...(data.messages[chatId] ?? []), userMessage]
-        .slice(-MAX_CHAT_HISTORY_MESSAGES)
-        .map((message) => ({
+    const prepared =
+      files.length > 0
+        ? await prepareAttachmentsForSend(files)
+        : { items: [], rejected: [] };
+    if (prepared.rejected.length > 0) {
+      showToast(`Пропущено: ${prepared.rejected.join(', ')}`, 'warning');
+    }
+    if (!text && prepared.items.length === 0) {
+      setIsSending(false);
+      sendingRef.current = false;
+      return;
+    }
+
+    const attachmentMeta = prepared.items.map((item) => item.meta);
+    const attachmentPayloads = prepared.items.map((item) => item.payload);
+    const userMessage = createUserMessage(chatId, text, user.id, attachmentMeta);
+    if (userMessage._id && attachmentPayloads.length > 0) {
+      sessionAttachmentsRef.current.set(userMessage._id, attachmentPayloads);
+    }
+
+    const rawWindow = [...(data.messages[chatId] ?? []), userMessage].slice(-MAX_CHAT_HISTORY_MESSAGES);
+    let attachmentTurnsRemaining = 2;
+    const includeAttachmentsAt = new Array(rawWindow.length).fill(false);
+    for (let i = rawWindow.length - 1; i >= 0; i -= 1) {
+      const msg = rawWindow[i];
+      if (msg?.role === 'user' && msg.attachments && msg.attachments.length > 0 && attachmentTurnsRemaining > 0) {
+        includeAttachmentsAt[i] = true;
+        attachmentTurnsRemaining -= 1;
+      }
+    }
+
+    const history: ChatTurn[] = compactMessagesSources(
+      rawWindow.map((message, idx) => {
+        let turnAttachments: ChatAttachmentPayload[] | undefined;
+        if (includeAttachmentsAt[idx] && message.attachments && message.attachments.length > 0) {
+          const cached = message._id ? sessionAttachmentsRef.current.get(message._id) : undefined;
+          if (cached && cached.length > 0) {
+            turnAttachments = cached;
+          } else {
+            const reconstructed = message.attachments
+              .map(payloadFromMetaFallback)
+              .filter((item): item is ChatAttachmentPayload => item !== null);
+            if (reconstructed.length > 0) turnAttachments = reconstructed;
+          }
+        }
+        return {
           role: message.role,
           content: message.content,
           createdAt: message.createdAt,
           ...(message.role === 'assistant' && message.sources && message.sources.length > 0
             ? { sources: message.sources }
-            : {})
-        }))
+            : {}),
+          ...(turnAttachments && turnAttachments.length > 0 ? { attachments: turnAttachments } : {})
+        };
+      })
     );
     const isFirstMessage = (data.messages[chatId]?.length ?? 0) === 0;
     const now = new Date().toISOString();
-    const optimisticTitle = text.slice(0, 36).trim();
+    const titleSeed = text || attachmentMeta.map((att) => att.name).join(', ');
+    const optimisticTitle = titleSeed.slice(0, 36).trim();
 
     setData((previous) => ({
       ...previous,
@@ -807,7 +855,7 @@ const AppContent: React.FC = () => {
     }));
 
     if (isFirstMessage) {
-      generateChatTitle(text, currentLanguage)
+      generateChatTitle(titleSeed, currentLanguage)
         .then((aiTitle) => {
           if (!aiTitle || renamedChatIdsRef.current.has(chatId)) return;
           setData((previous) => ({

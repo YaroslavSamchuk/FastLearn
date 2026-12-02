@@ -40,6 +40,23 @@ export interface CompactSource {
   note?: string;
 }
 
+export interface ChatAttachmentMeta {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  previewDataUrl?: string;
+  textExcerpt?: string;
+}
+
+export interface ChatAttachmentPayload {
+  name: string;
+  mimeType: string;
+  size: number;
+  dataBase64?: string;
+  textContent?: string;
+}
+
 export interface Message {
   _id?: string;
   chatId: string;
@@ -48,6 +65,7 @@ export interface Message {
   content: string;
   createdAt: string;
   sources?: CompactSource[];
+  attachments?: ChatAttachmentMeta[];
 }
 
 export interface WordVaultItem {
@@ -92,6 +110,7 @@ export interface ChatTurn {
   content: string;
   createdAt?: string;
   sources?: CompactSource[];
+  attachments?: ChatAttachmentPayload[];
 }
 
 declare global {

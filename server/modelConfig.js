@@ -9,7 +9,7 @@ export const DEFAULT_GEMINI_MODEL_LIST = [
 ];
 export const DEFAULT_GEMINI_MODELS = DEFAULT_GEMINI_MODEL_LIST.join(',');
 
-export const USER_DAILY_MESSAGE_LIMIT = 30;
+export const USER_DAILY_MESSAGE_LIMIT = 100;
 export const USER_QUOTA_RESET_MS = 15 * 60 * 60 * 1000;
 
 export const CHAT_MODEL_QUOTA_TIERS = [
@@ -61,15 +61,19 @@ export function normalizeServerQuota(rawQuota, now = Date.now()) {
     };
   }
 
+  const rawLimit = Number(rawQuota.limit);
   const rawRemaining = Number(rawQuota.remaining);
+  const hasLimitChange = Number.isFinite(rawLimit) && rawLimit > 0 && Math.floor(rawLimit) !== limit;
   const remaining = Number.isFinite(rawRemaining)
-    ? Math.max(0, Math.min(limit, Math.floor(rawRemaining)))
+    ? hasLimitChange
+      ? Math.max(0, Math.min(limit, limit - Math.max(0, Math.floor(rawLimit) - Math.floor(rawRemaining))))
+      : Math.max(0, Math.min(limit, Math.floor(rawRemaining)))
     : limit;
   return {
     remaining,
     limit,
     resetAt: new Date(parsedReset).toISOString(),
-    reset: false
+    reset: hasLimitChange
   };
 }
 
@@ -84,7 +88,11 @@ export function getQuotaUsedInWindow(quota) {
  * messages 1-5 -> 3.5-flash-lite (then fallbacks), 6-15 -> 3.1-flash-lite (then gemma-4 & 3.5 rescue),
  * 16+ -> gemma-4-31b-it -> gemma-4-26b-a4b-it (with flash-lite emergency rescue if gemma-4 fails/503s).
  */
-export function selectChatModelsForUsage(models = DEFAULT_GEMINI_MODEL_LIST, usedInWindow = 0) {
+export function selectChatModelsForUsage(
+  models = DEFAULT_GEMINI_MODEL_LIST,
+  usedInWindow = 0,
+  options = {}
+) {
   const available = parseModelList(models);
   if (available.length === 0) return [...DEFAULT_GEMINI_MODEL_LIST];
 
@@ -101,9 +109,15 @@ export function selectChatModelsForUsage(models = DEFAULT_GEMINI_MODEL_LIST, use
     }
   }
 
-  const resolved = activeTier.models
+  let resolved = activeTier.models
     .map((m) => byLower.get(m.toLowerCase()))
     .filter(Boolean);
+
+  if (options && options.hasNonImageBinary) {
+    const geminiFirst = resolved.filter((m) => !/^gemma-/i.test(m));
+    const gemmaLast = resolved.filter((m) => /^gemma-/i.test(m));
+    resolved = [...geminiFirst, ...gemmaLast];
+  }
 
   return resolved.length > 0 ? resolved : available;
 }
@@ -194,9 +208,15 @@ export function getFastThinkingConfig(model) {
   return null;
 }
 
-export function getModelRoundTimeoutMs(model, round = 0, hasMoreModels = false) {
+export function getModelRoundTimeoutMs(
+  model,
+  round = 0,
+  hasMoreModels = false,
+  hasBinaryAttachments = false
+) {
   const isGemma = /^gemma-4(?:[.-]|$)/i.test(String(model ?? ''));
   if (round === 0) {
+    if (hasBinaryAttachments) return isGemma && hasMoreModels ? 20_000 : 28_000;
     return isGemma && hasMoreModels ? 12_000 : 20_000;
   }
   return isGemma && hasMoreModels ? 22_000 : 32_000;

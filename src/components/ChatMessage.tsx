@@ -1,8 +1,9 @@
 // language: TypeScript (React), file: src/components/ChatMessage.tsx, target: Web / Mobile Browser
 import React, { useMemo, useState } from 'react';
-import { Check, ChevronDown, MessageCircle } from 'lucide-react';
+import { Check, ChevronDown, FileText, MessageCircle } from 'lucide-react';
 import { Message } from '../types.ts';
 import { haptic } from '../utils/haptics.ts';
+import { formatAttachmentSize } from '../utils/attachments.ts';
 import { AssistantCoachingSection, parseAssistantMessage } from '../utils/messageSections.ts';
 import { MessageActionsDock } from './MessageActionsDock.tsx';
 import { SelectableText } from './SelectableText.tsx';
@@ -216,6 +217,32 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                 : 'text-[15px] leading-[1.6] sm:leading-[1.7]'
             }
           >
+            {isUser && message.attachments && message.attachments.length > 0 && (
+              <div className={mainText ? 'mb-2 flex flex-wrap gap-1.5' : 'flex flex-wrap gap-1.5'}>
+                {message.attachments.map((att) =>
+                  att.previewDataUrl ? (
+                    <img
+                      key={att.id}
+                      src={att.previewDataUrl}
+                      alt={att.name}
+                      title={`${att.name} (${formatAttachmentSize(att.size)})`}
+                      className="h-24 max-w-[160px] rounded-lg border border-black/[0.1] object-cover dark:border-white/[0.1]"
+                    />
+                  ) : (
+                    <div
+                      key={att.id}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-black/[0.1] bg-[#f6f5f1] px-2 py-1 text-[12px] text-[#1c1917] dark:border-white/[0.1] dark:bg-[#161513] dark:text-[#efede8]"
+                    >
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" strokeWidth={1.65} />
+                      <span className="max-w-[150px] truncate font-medium">{att.name}</span>
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#736d65] dark:text-[#8a847c]">
+                        {formatAttachmentSize(att.size)}
+                      </span>
+                    </div>
+                  )
+                )}
+              </div>
+            )}
             {mainText && (
               <SelectableText
                 text={mainText}
