@@ -1,6 +1,6 @@
 // language: TypeScript (React), file: src/components/MessageActionsDock.tsx, target: Web / Mobile Browser
 import React, { useState } from 'react';
-import { Volume2, Copy, Check } from 'lucide-react';
+import { Volume2, Copy, Check, Undo2 } from 'lucide-react';
 import { AudioVisualizer } from './AudioVisualizer.tsx';
 import { haptic } from '../utils/haptics.ts';
 import { log } from '../lib/logger.ts';
@@ -126,7 +126,7 @@ export const MessageActionsDock: React.FC<MessageActionsDockProps> = ({
           title="Стерти всі повідомлення нижче"
           aria-label="Стерти всі повідомлення нижче"
         >
-          <Check className="h-4 w-4" strokeWidth={1.5} />
+          <Undo2 className="h-4 w-4" strokeWidth={1.5} />
         </button>
       )}
     </div>
