@@ -148,6 +148,7 @@ test('builds i+1 adaptive coaching, level-tracking memory, and proactive search 
   assert.match(daPrompt, /web_search/);
   assert.match(daPrompt, /media_search/);
   assert.match(daPrompt, /Search PROACTIVELY/);
+  assert.match(daPrompt, /USER-SHARED LINKS RULE/);
   assert.match(daPrompt, /calibrated strictly to the learner's i\+1 wording level/);
   assert.match(daPrompt, /NIVEAUKALIBRERING/);
   assert.match(buildPrimingAcknowledgement('da'), /ven på dansk/);

@@ -1358,9 +1358,11 @@ export async function executeSearchBatch(
       if (!response.ok) {
         serverError = response.status >= 500;
         const errMessage = response.data?.error || `Search server HTTP ${response.status}`;
+        const failedUrl = item.call.name === 'fetch_url' ? cleanString(item.call.args?.url, 1500) : '';
         results[idx] = {
           ok: false,
           server_used: assignment.serverUrl,
+          ...(failedUrl ? { url: failedUrl } : {}),
           error: errMessage
         };
         return { ok: false, serverError };
@@ -1370,9 +1372,11 @@ export async function executeSearchBatch(
       return { ok: true, serverError: false };
     } catch (error) {
       serverError = true;
+      const failedUrl = item.call.name === 'fetch_url' ? cleanString(item.call.args?.url, 1500) : '';
       results[idx] = {
         ok: false,
         server_used: assignment.serverUrl,
+        ...(failedUrl ? { url: failedUrl } : {}),
         error: error instanceof Error ? error.message : String(error)
       };
       return { ok: false, serverError: true };
@@ -1400,8 +1404,10 @@ export async function executeSearchBatch(
           assignment && typeof assignment.waitMs === 'number' && assignment.waitMs > 0
             ? Math.ceil(assignment.waitMs / 1000)
             : 25;
+        const failedUrl = item.call.name === 'fetch_url' ? cleanString(item.call.args?.url, 1500) : '';
         results[idx] = {
           ok: false,
+          ...(failedUrl ? { url: failedUrl } : {}),
           cooldown: assignment?.status === 'cooldown',
           retry_after_sec: waitSec,
           error:
@@ -1580,4 +1586,105 @@ export async function executeSearchBatch(
   }
 
   return attachBudgetRemaining(results);
+}
+
+const URL_IN_TEXT_RE = /https?:\/\/[^\s<>"'`\]]+/gi;
+const TRAILING_PUNCTUATION_RE = /[.,:;!?'"`\]}]+$/;
+
+function isPrivateOrLocalHostname(rawHost) {
+  const host = String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '0:0:0:0:0:0:0:1' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return /^(fc|fd|fe80)/i.test(host);
+}
+
+/**
+ * Extract unique valid public http(s) URLs explicitly shared in a user message.
+ */
+export function extractUrlsFromText(text, maxUrls = 2) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  const cap = Math.max(0, Number.isFinite(maxUrls) ? Math.floor(maxUrls) : 2);
+  if (cap === 0) return [];
+
+  const matches = text.match(URL_IN_TEXT_RE) || [];
+  const urls = [];
+  const seen = new Set();
+
+  for (const rawMatch of matches) {
+    let candidate = rawMatch.replace(TRAILING_PUNCTUATION_RE, '');
+    while (candidate.endsWith(')')) {
+      const openCount = (candidate.match(/\(/g) || []).length;
+      const closeCount = (candidate.match(/\)/g) || []).length;
+      if (closeCount > openCount) {
+        candidate = candidate.slice(0, -1).replace(TRAILING_PUNCTUATION_RE, '');
+      } else {
+        break;
+      }
+    }
+    if (!candidate) continue;
+
+    let parsed;
+    try {
+      parsed = new URL(candidate);
+    } catch {
+      continue;
+    }
+
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || isPrivateOrLocalHostname(parsed.hostname)) {
+      continue;
+    }
+
+    const normalized = parsed.toString();
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    urls.push(normalized);
+    if (urls.length >= cap) break;
+  }
+
+  return urls;
+}
+
+/**
+ * Proactively fetch public URLs pasted directly in the user's latest message so models have real page text before Round 0.
+ */
+export async function prefetchMessageUrls(text, turnBudget, options = {}) {
+  const urls = extractUrlsFromText(text, options.maxUrls ?? 2);
+  if (urls.length === 0) return [];
+
+  const tools = urls.map(() => 'fetch_url');
+  options.onSearch?.({ tools });
+  options.onStatus?.({ phase: 'searching', tools, sources: [], count: urls.length });
+
+  try {
+    const results = await executeSearchBatch(
+      urls.map((url) => ({ name: 'fetch_url', args: { url } })),
+      turnBudget,
+      options
+    );
+    options.onStatus?.({ phase: 'analyzing', tools: ['fetch_url'], count: urls.length });
+    return Array.isArray(results) ? results : [];
+  } catch (error) {
+    if (error instanceof Error && (error.name === 'AbortError' || options.signal?.aborted)) {
+      throw error;
+    }
+    return [];
+  }
 }

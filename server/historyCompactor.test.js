@@ -98,6 +98,17 @@ test('keeps latest 2 tool-response turns uncompacted, shrinks older rounds conse
     [{ ok: true, url: 'https://huggingface.co/mradermacher/K2-Horizon-7B-GGUF', content: 'K2-Horizon-7B-IQ3_XS.gguf 4.27 GB' }]
   );
   assert.match(recoveredTurns[0].parts[1].text, /4\.27 GB/);
+
+  const singleLongContent = 'A'.repeat(4200) + ' SYNTHETIC_TAIL_FACT';
+  const recoveredSingle = appendRecoveredSearchEvidenceToTurns(
+    [{ role: 'user', parts: [{ text: 'Read https://example.com/ok and https://example.com/fail' }] }],
+    [
+      { ok: true, url: 'https://example.com/ok', content: singleLongContent },
+      { ok: false, url: 'https://example.com/fail', error: 'Search server HTTP 403' }
+    ]
+  );
+  assert.match(recoveredSingle[0].parts[1].text, /SYNTHETIC_TAIL_FACT/);
+  assert.match(recoveredSingle[0].parts[1].text, /Search server HTTP 403/);
 });
 
 test('keeps 21-message history window, drops orphan leading assistant turn, and formats timestamps', () => {

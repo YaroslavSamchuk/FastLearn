@@ -77,6 +77,26 @@ export class SearchRouterState {
 export function parseSearchServers(rawUrls?: string): string[];
 export function resolveMediaSources(rawSources?: string | string[]): string[];
 export function extractSiteHost(rawUrl?: string): string;
+export function extractUrlsFromText(text?: string, maxUrls?: number): string[];
+export function prefetchMessageUrls(
+  text?: string,
+  turnBudget?: TurnSearchBudget,
+  options?: {
+    maxUrls?: number;
+    servers?: string[] | string;
+    apiKey?: string;
+    decisionApiKey?: string;
+    decisionFetchImpl?: typeof fetch;
+    coordinator?: SearchCoordinator;
+    fetchImpl?: typeof fetch;
+    statsTimeoutMs?: number;
+    requestTimeoutMs?: number;
+    maxCooldownWaitMs?: number;
+    signal?: AbortSignal;
+    onSearch?: (event: { tools: string[] }) => void;
+    onStatus?: (event: { phase: 'searching' | 'analyzing'; tools?: string[]; sources?: string[]; count?: number }) => void;
+  }
+): Promise<unknown[]>;
 export function prewarmSearchServers(
   serverUrls?: string[] | string,
   options?: { apiKey?: string; fetchImpl?: typeof fetch; force?: boolean }

@@ -5,8 +5,10 @@ import {
   createInMemoryCoordinator,
   createTurnSearchBudget,
   executeSearchBatch,
+  extractUrlsFromText,
   fetchAllServerStats,
   parseServerStatsPayload,
+  prefetchMessageUrls,
   resolveMediaSources
 } from './searchRouter.js';
 
@@ -585,4 +587,60 @@ test('uses gemini-decision-1 to select best URL for selective fetch_top without 
   assert.deepEqual(fetchedUrls, ['https://nodejs.org/en/blog/release/v22']);
   assert.equal(results[0].results[0].site, 'nodejs.org');
   assert.equal(results[0].results[0].content, 'Node.js 22 brings V8 12.4 and built-in WebSocket client.');
+});
+
+test('extractUrlsFromText trims trailing punctuation, preserves parens, skips local hosts, and prefetches public URLs', async () => {
+  assert.deepEqual(
+    extractUrlsFromText(
+      'Check (https://huggingface.co/nvidia/Nemotron-4-340B-Instruct), https://en.wikipedia.org/wiki/Foo_(bar)! Ignore http://localhost:3000 and http://127.0.0.1/test and https://huggingface.co/nvidia/Nemotron-4-340B-Instruct and https://example.com/third',
+      2
+    ),
+    [
+      'https://huggingface.co/nvidia/Nemotron-4-340B-Instruct',
+      'https://en.wikipedia.org/wiki/Foo_(bar)'
+    ]
+  );
+
+  const statuses = [];
+  const searches = [];
+  const servers = ['https://search-primary.example.com'];
+  const coordinator = createInMemoryCoordinator(new SearchRouterState({ servers }));
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith('/stats')) {
+      return new Response(JSON.stringify(makeStatsPayload({ readyWeb: ['duckduckgo'] })), { status: 200 });
+    }
+    if (u.includes('/api/fetch')) {
+      return new Response(
+        JSON.stringify({
+          final_url: 'https://huggingface.co/nvidia/Nemotron-4-340B-Instruct',
+          kind: 'html',
+          title: 'nvidia/Nemotron-4-340B-Instruct · Hugging Face',
+          content: 'Nemotron-4-340B-Instruct is part of a synthetic data generation pipeline.'
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
+  };
+
+  const results = await prefetchMessageUrls(
+    'can du åbne links? https://huggingface.co/nvidia/Nemotron-4-340B-Instruct',
+    createTurnSearchBudget(),
+    {
+      servers,
+      coordinator,
+      fetchImpl: mockFetch,
+      maxCooldownWaitMs: 0,
+      onSearch: (event) => searches.push(event),
+      onStatus: (event) => statuses.push(event)
+    }
+  );
+
+  assert.deepEqual(searches, [{ tools: ['fetch_url'] }]);
+  assert.equal(statuses[0].phase, 'searching');
+  assert.equal(statuses[1].phase, 'analyzing');
+  assert.equal(results.length, 1);
+  assert.equal(results[0].ok, true);
+  assert.match(results[0].content, /synthetic data generation pipeline/);
 });

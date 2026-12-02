@@ -46,6 +46,7 @@ import {
   createTurnSearchBudget,
   executeSearchBatch,
   parseSearchServers,
+  prefetchMessageUrls,
   prewarmSearchServers,
   type SearchCoordinator,
   type SearchJob,
@@ -776,6 +777,20 @@ async function generateReply(
   const deadline = Date.now() + 90_000;
   let lastError = 'No model responded';
   const gatheredSearchResults: unknown[] = [];
+
+  const latestUserContent = messages[messages.length - 1]?.content ?? '';
+  const prefetchedUrls = await prefetchMessageUrls(latestUserContent, turnBudget, {
+    servers: searchServers,
+    apiKey: searchApiKey,
+    decisionApiKey: keys[0] || '',
+    coordinator: searchCoordinator,
+    signal,
+    onSearch,
+    onStatus
+  });
+  if (prefetchedUrls.length > 0) {
+    gatheredSearchResults.push(...prefetchedUrls);
+  }
 
   if (keys.length > 0) {
     for (const model of models) {

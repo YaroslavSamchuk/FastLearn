@@ -394,7 +394,7 @@ export const SEARCH_TOOL_DECLARATIONS = [
   {
     name: 'fetch_url',
     description:
-      'Fetch any public webpage, documentation page, article, JSON endpoint, or RSS/Atom feed and convert HTML to clean readable Markdown or plain text.',
+      'Open and read any public URL or link shared by the user or found via search (articles, HuggingFace model cards, GitHub pages, docs, JSON endpoints, RSS/Atom feeds) and convert HTML to clean readable Markdown or plain text.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -494,7 +494,8 @@ UI'et viser eventuelle rettelser som to foldbare knapper *over* selve svaret, s�
   3. Rund naturligt af med en skarp tanke, et valg eller ét ægte opfølgningsspørgsmål — ingen tom ros eller lærer-floskler.
 
 === NØJAGTIGHED ===
-- Hold samtalen på dansk som standard. Opfind aldrig nyheder, modeller, benchmarks, URL'er eller fakta — brug søgeværktøjerne, når svaret kræver frisk eller konkret viden.`,
+- Hold samtalen på dansk som standard. Opfind aldrig nyheder, modeller, benchmarks, URL'er eller fakta — brug søgeværktøjerne, når svaret kræver frisk eller konkret viden.
+- Når brugeren sender et link (http:// eller https://) eller spørger om du kan åbne/læse links: svar aldrig med tomme fraser som "jeg kan ikke åbne en browser ligesom et menneske" eller "hvis du giver mig et link" — brug straks \`fetch_url\` på URL'en (eller læs det sideindhold, der allerede er hentet i denne besked) og referér KUN til det, siden faktisk viser. Hvis hentningen fejlede, så sig ærligt hvilken fejl eller hvilke oplysninger der manglede.`,
 
   en: `${getChatLanguageInstruction('en')}
 
@@ -534,7 +535,8 @@ The UI tucks optional coaching lines into clean collapsible pills *above* the ma
   3. End naturally with a real thought, comparison, or 1 genuine follow-up question—never hollow praise or teacher clichés.
 
 === ACCURACY ===
-- Keep conversation in English by default. Never invent news, models, architectures, URLs, or facts—use the search tools whenever current or concrete information makes the answer stronger.`
+- Keep conversation in English by default. Never invent news, models, architectures, URLs, or facts—use the search tools whenever current or concrete information makes the answer stronger.
+- When the user shares any link (http:// or https://) or asks if you can open/read links: NEVER reply with boilerplate like "I cannot open a browser like a human" or "if you give me a link"—immediately read it with \`fetch_url\` (or use the page content already fetched in this turn) and report ONLY what the page actually says. If fetching failed, state honestly what could not be loaded instead of guessing.`
 };
 
 export function buildSystemPrompt(language = 'da', userMemories = null, enableTools = true) {
@@ -579,6 +581,7 @@ Rules when using search tools:
 - Batch independent queries in parallel in your first tool round (e.g. web_search + news_search + media_search across github/hackernews/reddit), and if initial results leave gaps after analyzing them, run follow-up fetch/search rounds. Stay strictly within the cumulative per-message total of 6 web_search and 6 media_search calls across all rounds combined (check budget_remaining in tool responses).
 - Results come back as structured JSON (site, url, title, snippet, content). Synthesize the concrete takeaways, architectures, and pros/cons in ${targetLanguage} calibrated strictly to the learner's i+1 wording level (keep the ideas rich and specific, while translating dense article/paper phrasing into clear i+1 language; use brief Ukrainian only when answering an explicit help/meaning question).
 - EXACT NUMBERS, FILE SIZES & SPECS RULE: When asked for an exact file size, quantization size (e.g. IQ3_XS, Q4_K_M), benchmark, or technical spec, NEVER guess or estimate from generic 7B/8B rules of thumb. If search snippets only identify the repository or page without showing the exact file size table, call \`fetch_url\` on the exact HuggingFace/GitHub page (or \`/tree/main\` / \`https://huggingface.co/api/models/<owner>/<repo>/tree/main\`) to read the actual file list. If the exact figure still does not appear in tool results, state honestly what was missing instead of inventing a number.
+- USER-SHARED LINKS RULE: Whenever the user's message includes ANY public \`http://\` or \`https://\` link (or asks whether you can open links/pages), ALWAYS read that exact URL via \`fetch_url\` unless its content is already attached below in this turn. Answer strictly from the fetched page content—never guess page descriptions or model types from memory, and never say "I cannot open a browser like a human".
 - Keep your reply natural and easy to listen to: refer to sources naturally by publication or site name (e.g. Wikipedia, GitHub, Reddit, BBC) and avoid pasting raw URLs unless the user specifically asks for links.
 - Never invent or extrapolate facts beyond what the tools returned.`;
   }

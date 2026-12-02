@@ -26,7 +26,8 @@ import {
   SEARCH_TOOL_NAMES,
   createTurnSearchBudget,
   executeSearchBatch,
-  parseSearchServers
+  parseSearchServers,
+  prefetchMessageUrls
 } from './searchRouter.js';
 import dotenv from 'dotenv';
 dotenv.config();
@@ -175,6 +176,21 @@ export async function streamChatCompletion({
   let lastError = null;
   const deadline = Date.now() + 90_000;
   const gatheredSearchResults = [];
+
+  if (toolsEnabled) {
+    const latestUserContent = messages[messages.length - 1]?.content ?? '';
+    const prefetchedUrls = await prefetchMessageUrls(latestUserContent, turnBudget, {
+      servers: searchConfig.servers,
+      apiKey: searchConfig.apiKey,
+      decisionApiKey: requestKeys[0] || '',
+      coordinator: searchConfig.coordinator,
+      onSearch,
+      onStatus
+    });
+    if (prefetchedUrls.length > 0) {
+      gatheredSearchResults.push(...prefetchedUrls);
+    }
+  }
 
   if (requestKeys.length > 0) {
     for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {

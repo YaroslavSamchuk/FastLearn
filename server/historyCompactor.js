@@ -390,15 +390,26 @@ export function compactActiveContentsToolHistory(activeContents, keepLatestTurns
 export function buildRecoveredSearchContext(allSearchResults, maxChars = 12_000) {
   if (!Array.isArray(allSearchResults) || allSearchResults.length === 0) return '';
 
+  const validResults = allSearchResults.filter((raw) => raw && typeof raw === 'object');
+  const contentCap = validResults.length <= 2 ? 6_500 : 3_200;
   const entries = [];
-  for (const raw of allSearchResults) {
-    if (!raw || typeof raw !== 'object' || raw.ok === false) continue;
+  for (const raw of validResults) {
+    if (raw.ok === false) {
+      if (raw.url && raw.error) {
+        entries.push({
+          ok: false,
+          url: cleanText(raw.url, 220),
+          error: cleanText(raw.error, 200)
+        });
+      }
+      continue;
+    }
     const item = {};
     if (raw.query) item.query = cleanText(raw.query, 160);
     if (raw.title) item.title = cleanText(raw.title, 120);
     if (raw.url) item.url = cleanText(raw.url, 220);
     if (typeof raw.content === 'string' && raw.content.trim()) {
-      item.content = raw.content.trim().slice(0, 3_200);
+      item.content = raw.content.trim().slice(0, contentCap);
     }
     if (Array.isArray(raw.results) && raw.results.length > 0) {
       item.results = raw.results.slice(0, 6).map((r) => ({
@@ -430,7 +441,7 @@ export function buildRecoveredSearchContext(allSearchResults, maxChars = 12_000)
   }
 
   if (chunks.length === 0) return '';
-  return `[RECOVERED LIVE SEARCH RESULTS ALREADY FETCHED IN THIS TURN — use these exact numbers, specs, and facts first; only call fetch_url/search if something specific is still missing:]\n${chunks.join('\n')}`;
+  return `[LIVE SEARCH / PAGE RESULTS ALREADY FETCHED IN THIS TURN — use these exact numbers, specs, and fetched page facts first; do NOT say you cannot open a link whose content appears here, and if ok:false is shown for a URL explain honestly why it failed. Only call fetch_url/search if something specific is still missing:]\n${chunks.join('\n')}`;
 }
 
 export function appendRecoveredSearchEvidenceToTurns(turns, allSearchResults) {
