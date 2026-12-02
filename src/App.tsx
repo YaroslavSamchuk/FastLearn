@@ -696,6 +696,34 @@ const AppContent: React.FC = () => {
     abortRef.current?.abort();
   }, []);
 
+  const handleTruncateAfterMessage = useCallback(
+    (index: number) => {
+      if (!activeChatId || index < 0 || isSending || sendingRef.current) return;
+      clearSelection();
+      stop();
+      setPlayingPhrase(undefined);
+      setData((previous) => {
+        const list = previous.messages[activeChatId] ?? [];
+        if (index >= list.length - 1) return previous;
+        const trimmed = compactMessagesSources(list.slice(0, index + 1));
+        return {
+          ...previous,
+          messages: {
+            ...previous.messages,
+            [activeChatId]: trimmed
+          },
+          chats: previous.chats.map((chat) =>
+            chat._id === activeChatId ? { ...chat, updatedAt: new Date().toISOString() } : chat
+          )
+        };
+      });
+      haptic.warning();
+      showToast('Повідомлення нижче видалено', 'info');
+      log.info('chat', 'Truncated messages after selected turn', { chatId: activeChatId, keepCount: index + 1 });
+    },
+    [activeChatId, clearSelection, isSending, showToast, stop]
+  );
+
   const handleSendMessage = async (rawText: string) => {
     const text = rawText.trim();
     if (!text || isSending || sendingRef.current) return;
@@ -1072,6 +1100,7 @@ const AppContent: React.FC = () => {
         isPlaying={isPlaying}
         playingText={playingPhrase}
         chatId={activeChatId ?? undefined}
+        onTruncateAfter={isSending ? undefined : handleTruncateAfterMessage}
         onShowToast={showToast}
       />
 

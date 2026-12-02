@@ -6,6 +6,7 @@ import { BrandMark } from './BrandMark.tsx';
 import { ChatMessage } from './ChatMessage.tsx';
 import { ScrollToBottomButton } from './ScrollToBottomButton.tsx';
 import { haptic } from '../utils/haptics.ts';
+import { buildTruncatePreview } from '../utils/messageSections.ts';
 
 interface ChatStreamProps {
   messages: Message[];
@@ -23,6 +24,7 @@ interface ChatStreamProps {
   isPlaying?: boolean;
   playingText?: string;
   chatId?: string;
+  onTruncateAfter?: (index: number) => void;
   onShowToast: (msg: string, type?: 'success' | 'info' | 'warning') => void;
 }
 
@@ -42,20 +44,39 @@ export const ChatStream: React.FC<ChatStreamProps> = ({
   isPlaying = false,
   playingText,
   chatId,
+  onTruncateAfter,
   onShowToast
 }) => {
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
   const prevWaitingRef = useRef(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [pendingTruncate, setPendingTruncate] = useState<{
+    index: number;
+    preview: string;
+  } | null>(null);
   const hasStreamingText = Boolean(streamingContent?.trim());
   const showWaitingPlaceholder = isWaiting && !hasStreamingText;
+  const isBusy = hasStreamingText || showWaitingPlaceholder;
 
   useEffect(() => {
+    setPendingTruncate(null);
     nearBottomRef.current = true;
     setShowScrollBottom(false);
     scrollEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
   }, [chatId, language]);
+
+  useEffect(() => {
+    if (!pendingTruncate) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setPendingTruncate(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [pendingTruncate]);
 
   useEffect(() => {
     const justStartedWaiting = showWaitingPlaceholder && !prevWaitingRef.current;
@@ -105,7 +126,7 @@ export const ChatStream: React.FC<ChatStreamProps> = ({
             </div>
           ) : (
             <div className="flex w-full flex-col gap-4 pb-2 sm:gap-6 sm:pb-4">
-              {messages.map((message) => (
+              {messages.map((message, index) => (
                 <ChatMessage
                   key={message._id ?? `${message.createdAt}-${message.role}`}
                   message={message}
@@ -116,6 +137,15 @@ export const ChatStream: React.FC<ChatStreamProps> = ({
                   onStopAudio={onStopAudio}
                   isPlaying={isPlaying}
                   playingText={playingText}
+                  onTruncateAfter={
+                    onTruncateAfter && !isBusy && index < messages.length - 1
+                      ? (previewSource) =>
+                          setPendingTruncate({
+                            index,
+                            preview: buildTruncatePreview(previewSource, 5)
+                          })
+                      : undefined
+                  }
                   onShowToast={onShowToast}
                 />
               ))}
@@ -154,6 +184,55 @@ export const ChatStream: React.FC<ChatStreamProps> = ({
         onClick={scrollToBottom}
         hasNewMessages={hasStreamingText || showWaitingPlaceholder}
       />
+
+      {pendingTruncate && onTruncateAfter && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 select-none"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Підтвердження видалення"
+        >
+          <div
+            className="fixed inset-0 bg-black/50 dark:bg-black/75"
+            onClick={() => {
+              haptic.tap();
+              setPendingTruncate(null);
+            }}
+            aria-hidden="true"
+          />
+
+          <div className="relative z-10 w-full max-w-[340px] animate-popover rounded-2xl border border-black/[0.08] bg-[#f6f5f1] p-4 text-[#1c1917] shadow-lg dark:border-white/[0.08] dark:bg-[#1c1a18] dark:text-[#efede8]">
+            <p className="text-[14px] leading-relaxed">
+              Ви дійсно хочете стерти всі повідомлення після{' '}
+              <span className="font-medium">«{pendingTruncate.preview}»</span>?
+            </p>
+
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  haptic.tap();
+                  setPendingTruncate(null);
+                }}
+                className="h-9 rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] font-medium text-[#57534e] transition-colors duration-150 ease-unslop hover:text-[#1c1917] dark:border-white/[0.08] dark:bg-[#262421] dark:text-[#a8a29a] dark:hover:text-[#efede8]"
+              >
+                Скасувати
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetIndex = pendingTruncate.index;
+                  setPendingTruncate(null);
+                  onTruncateAfter(targetIndex);
+                }}
+                className="h-9 rounded-lg bg-[#dc2626] px-3 text-[13px] font-medium text-white transition-colors duration-150 ease-unslop hover:bg-[#b91c1c] dark:bg-[#e5484d] dark:hover:bg-[#dc2626]"
+              >
+                Стерти
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

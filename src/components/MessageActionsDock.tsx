@@ -15,6 +15,7 @@ interface MessageActionsDockProps {
   onPlay: (speed?: number) => void;
   onStop?: () => void;
   onSpeedChange: (speed: number) => void;
+  onTruncateAfter?: () => void;
   onShowToast: (msg: string, type?: 'success' | 'info' | 'warning') => void;
 }
 
@@ -27,6 +28,7 @@ export const MessageActionsDock: React.FC<MessageActionsDockProps> = ({
   onPlay,
   onStop,
   onSpeedChange,
+  onTruncateAfter,
   onShowToast
 }) => {
   const [copied, setCopied] = useState(false);
@@ -112,6 +114,21 @@ export const MessageActionsDock: React.FC<MessageActionsDockProps> = ({
           <Copy className="h-4 w-4" strokeWidth={1.5} />
         )}
       </button>
+
+      {onTruncateAfter && (
+        <button
+          type="button"
+          onClick={() => {
+            haptic.tap();
+            onTruncateAfter();
+          }}
+          className={`inline-flex h-9 w-9 items-center justify-center rounded-lg transition-[background-color,color,transform] duration-150 ease-unslop active:scale-[0.97] sm:h-8 sm:w-8 ${subtleButton}`}
+          title="Стерти всі повідомлення нижче"
+          aria-label="Стерти всі повідомлення нижче"
+        >
+          <Check className="h-4 w-4" strokeWidth={1.5} />
+        </button>
+      )}
     </div>
   );
 };

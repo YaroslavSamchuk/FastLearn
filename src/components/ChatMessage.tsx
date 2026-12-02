@@ -17,6 +17,7 @@ interface ChatMessageProps {
   isStreaming?: boolean;
   isPlaying?: boolean;
   playingText?: string;
+  onTruncateAfter?: (previewText: string) => void;
   onShowToast: (msg: string, type?: 'success' | 'info' | 'warning') => void;
 }
 
@@ -92,6 +93,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
   isStreaming = false,
   isPlaying = false,
   playingText,
+  onTruncateAfter,
   onShowToast
 }) => {
   const isUser = message.role === 'user';
@@ -248,6 +250,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
             onPlay={(speed) => onPlayFull(mainSpeechText, speed)}
             onStop={onStopAudio}
             onSpeedChange={onPlaybackSpeedChange}
+            onTruncateAfter={onTruncateAfter ? () => onTruncateAfter(mainSpeechText) : undefined}
             onShowToast={onShowToast}
           />
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseAssistantMessage } from './messageSections.ts';
+import { buildTruncatePreview, parseAssistantMessage } from './messageSections.ts';
 
 test('extracts Danish correction + explanation and natural blocks above the main reply', () => {
   const parsed = parseAssistantMessage(
@@ -65,4 +65,12 @@ test('lifts trailing coaching block after *** divider into collapsible sections'
     parsed.reply,
     'Flama er et værktøj til Python.\n\nBruger du ofte nye frameworks?'
   );
+});
+
+test('builds a short 4-6 word preview for truncate confirmation', () => {
+  assert.equal(
+    buildTruncatePreview('Er du sikre på det giver mening i dag?', 5),
+    'Er du sikre på det...'
+  );
+  assert.equal(buildTruncatePreview('Hej med dig!', 5), 'Hej med dig!');
 });

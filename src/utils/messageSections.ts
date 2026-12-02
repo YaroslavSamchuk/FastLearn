@@ -201,3 +201,13 @@ export function parseAssistantMessage(content: string): ParsedAssistantMessage {
 
   return { correction: null, natural: null, reply: content };
 }
+
+/**
+ * Returns the first `maxWords` words of a message for compact confirmation prompts.
+ */
+export function buildTruncatePreview(content: string, maxWords = 5): string {
+  const words = content.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  if (words.length === 0) return '';
+  if (words.length <= maxWords) return words.join(' ');
+  return `${words.slice(0, maxWords).join(' ')}...`;
+}
