@@ -21,7 +21,7 @@ export function getQuotaUsedInWindow(quota: { remaining?: number; limit?: number
 export function selectChatModelsForUsage(
   models?: string[] | string,
   usedInWindow?: number,
-  options?: { hasNonImageBinary?: boolean }
+  options?: { hasBinaryAttachments?: boolean; hasNonImageBinary?: boolean }
 ): string[];
 
 export function getFastModelCandidates(models?: string[] | string, limit?: number): string[];

@@ -41,6 +41,7 @@ import {
   sanitizeCreatedAt,
   sanitizeMessageSources,
   sanitizeTimeZone,
+  stripEchoedTimestampPrefix,
   type ChatAttachmentPayload,
   type CompactSource
 } from '../server/historyCompactor.js';
@@ -818,7 +819,10 @@ async function generateReply(
       msg.attachments.some((att) => Boolean(att.dataBase64) && !att.mimeType.startsWith('image/'))
   );
 
-  const models = selectChatModelsForUsage(getModels(env), usedInWindow, { hasNonImageBinary });
+  const models = selectChatModelsForUsage(getModels(env), usedInWindow, {
+    hasBinaryAttachments,
+    hasNonImageBinary
+  });
   logEvent('chat_model_tier', { id, usedInWindow, models, hasBinaryAttachments });
   const { systemPrompt, contextTurns, contents } = buildContents(messages, language, memories, timeZone);
   const searchServers = parseSearchServers(env.SEARXNG_URLS);
@@ -1025,7 +1029,7 @@ async function generateReply(
             continue;
           }
 
-          const text = extractReplyText(payload);
+          const text = stripEchoedTimestampPrefix(extractReplyText(payload)).trim();
           if (!text) {
             lastError = round > 0
               ? 'The model returned no response after tool execution'
@@ -1098,7 +1102,10 @@ async function generateReply(
       onLog: (event, data) => logEvent(event, { id, ...data })
     });
     if (fallback.ok) {
-      return { text: fallback.text, model: fallback.model };
+      return {
+        text: stripEchoedTimestampPrefix(fallback.text).trim() || fallback.text,
+        model: fallback.model
+      };
     } else if (fallback.error) {
       lastError = fallback.error;
     }

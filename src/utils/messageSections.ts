@@ -1,5 +1,7 @@
 // language: TypeScript, file: src/utils/messageSections.ts, target: Web / Mobile Browser
 
+import { stripEchoedTimestampPrefix } from '../../server/historyCompactor.js';
+
 export interface AssistantCoachingSection {
   text: string;
   explanation?: string;
@@ -157,11 +159,12 @@ function stripTrailingDividers(lines: string[]): string {
  * standard top-placed blocks and fallback trailing blocks after a divider (`***` / `---`).
  */
 export function parseAssistantMessage(content: string): ParsedAssistantMessage {
-  if (!content) {
+  const cleaned = stripEchoedTimestampPrefix(content);
+  if (!cleaned) {
     return { correction: null, natural: null, reply: '' };
   }
 
-  const lines = content.split(/\r?\n/);
+  const lines = cleaned.split(/\r?\n/);
   const leading = parseCoachingBlock(lines, 0);
 
   if (leading.correction || leading.natural) {
@@ -199,7 +202,7 @@ export function parseAssistantMessage(content: string): ParsedAssistantMessage {
     }
   }
 
-  return { correction: null, natural: null, reply: content };
+  return { correction: null, natural: null, reply: cleaned };
 }
 
 /**

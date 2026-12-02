@@ -96,6 +96,18 @@ export function sanitizeAttachmentPayloads(rawAttachments) {
   return out;
 }
 
+const ECHOED_TIMESTAMP_PREFIX_RE =
+  /^\s*\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+)?\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?:\s+[^\]]+)?\]\s*(?:\r?\n)+/iu;
+
+export function stripEchoedTimestampPrefix(text) {
+  if (typeof text !== 'string') return '';
+  let out = text;
+  while (ECHOED_TIMESTAMP_PREFIX_RE.test(out)) {
+    out = out.replace(ECHOED_TIMESTAMP_PREFIX_RE, '');
+  }
+  return out;
+}
+
 export function sanitizeTimeZone(timeZone) {
   if (typeof timeZone !== 'string') return 'UTC';
   const cleaned = timeZone.trim().slice(0, 80);

@@ -230,7 +230,7 @@ export async function streamChat({
   const startedAt = performance.now();
   const timeZone = getClientTimeZone();
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(new DOMException('Request timed out', 'TimeoutError')), 75_000);
+  const timeout = window.setTimeout(() => controller.abort(new DOMException('Request timed out', 'TimeoutError')), 105_000);
 
   const forwardAbort = () => controller.abort(new DOMException('Request cancelled', 'AbortError'));
   signal?.addEventListener('abort', forwardAbort, { once: true });

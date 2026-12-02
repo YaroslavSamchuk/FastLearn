@@ -1,5 +1,7 @@
 // language: TypeScript, file: src/utils/textTokens.ts, target: Web / Mobile Browser
 
+import { stripEchoedTimestampPrefix } from '../../server/historyCompactor.js';
+
 export interface WordToken {
   index: number;
   text: string;
@@ -11,7 +13,7 @@ export interface WordToken {
 export const MAX_SELECTION_WORDS = 20;
 
 export function normalizeAssistantText(text: string): string {
-  return text.replace(/\s+([,.;:!?…])/gu, '$1');
+  return stripEchoedTimestampPrefix(text).replace(/\s+([,.;:!?…])/gu, '$1');
 }
 
 /**
@@ -53,6 +55,12 @@ export function tokenizeMessage(content: string): WordToken[] {
     const isBold = segment.startsWith('**') || segment.startsWith('__');
     const isItalic = !isBold && (segment.startsWith('*') || segment.startsWith('_'));
     const rawText = isBold ? segment.slice(2, -2) : isItalic ? segment.slice(1, -1) : segment;
+
+    // Preserve whitespace separating a previous styled/plain token from this segment.
+    const leadingSpace = rawText.match(/^\s+/)?.[0] ?? '';
+    if (leadingSpace && tokens.length > 0) {
+      tokens[tokens.length - 1].separator += leadingSpace;
+    }
 
     // 2. Parse words and their trailing separators (spaces, newlines, tabs)
     // Matches non-whitespace sequence followed by optional whitespace sequence

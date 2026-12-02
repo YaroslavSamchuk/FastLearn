@@ -16,7 +16,8 @@ import {
   appendRecoveredSearchEvidenceToTurns,
   buildChatContextTurns,
   compactActiveContentsToolHistory,
-  extractSearchDigest
+  extractSearchDigest,
+  stripEchoedTimestampPrefix
 } from './historyCompactor.js';
 import {
   getOpenAIProviderTargets,
@@ -183,6 +184,7 @@ export async function streamChatCompletion({
     .map((model) => model.trim())
     .filter(Boolean);
   const candidateModels = selectChatModelsForUsage(configuredModels, usedInWindow, {
+    hasBinaryAttachments,
     hasNonImageBinary
   });
 
@@ -378,7 +380,7 @@ export async function streamChatCompletion({
             .map((p) => p.text.replace(/<thought>[\s\S]*?<\/thought>/gi, '').trim())
             .filter(Boolean);
           if (cleanTextParts.length > 0) {
-            finalCleanText = cleanTextParts.join('\n').trim();
+            finalCleanText = stripEchoedTimestampPrefix(cleanTextParts.join('\n')).trim();
           }
           break;
         }
@@ -431,7 +433,7 @@ export async function streamChatCompletion({
       onStatus
     });
     if (fallbackResult.ok) {
-      await streamWords(fallbackResult.text, onToken);
+      await streamWords(stripEchoedTimestampPrefix(fallbackResult.text).trim() || fallbackResult.text, onToken);
       success = true;
       if (onDone) await onDone();
     } else if (fallbackResult.error) {

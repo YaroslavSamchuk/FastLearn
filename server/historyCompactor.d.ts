@@ -46,6 +46,7 @@ export interface GeminiPart {
 export function isSupportedBinaryAttachmentMime(mimeType: string): boolean;
 export function sanitizeAttachmentMeta(rawAttachments: unknown): ChatAttachmentMeta[];
 export function sanitizeAttachmentPayloads(rawAttachments: unknown): ChatAttachmentPayload[];
+export function stripEchoedTimestampPrefix(text: string): string;
 
 export function sanitizeTimeZone(timeZone: unknown): string;
 export function sanitizeCreatedAt(value: unknown): string | undefined;

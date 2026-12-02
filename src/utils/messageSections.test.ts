@@ -74,3 +74,14 @@ test('builds a short 4-6 word preview for truncate confirmation', () => {
   );
   assert.equal(buildTruncatePreview('Hej med dig!', 5), 'Hej med dig!');
 });
+
+test('strips echoed timestamp prefix before extracting coaching sections', () => {
+  const parsed = parseAssistantMessage(
+    '[Wed 2026-12-02 15:15 GMT+1]\nRettet: Kig på Tencent Hy4.\nForklaring: Bydeform.\n\nMere naturligt: Prøv at tjekke Tencent Hy4 ud.\n\nJeg har kigget på billederne.'
+  );
+
+  assert.equal(parsed.correction?.text, 'Kig på Tencent Hy4.');
+  assert.equal(parsed.correction?.explanation, 'Bydeform.');
+  assert.equal(parsed.natural?.text, 'Prøv at tjekke Tencent Hy4 ud.');
+  assert.equal(parsed.reply, 'Jeg har kigget på billederne.');
+});

@@ -3,14 +3,25 @@ import test from 'node:test';
 import {
   MAX_SELECTION_WORDS,
   clampSelectionRange,
-  normalizeAssistantText
+  normalizeAssistantText,
+  tokenizeMessage
 } from './textTokens.ts';
 
-test('removes whitespace before punctuation in a new assistant response', () => {
+test('removes whitespace before punctuation and strips echoed timestamp lines', () => {
   assert.equal(
     normalizeAssistantText('Tak\n, det vil jeg huske.'),
     'Tak, det vil jeg huske.'
   );
+  assert.equal(
+    normalizeAssistantText('[Wed 2026-12-02 15:15 GMT+1]\nRettet: Hej!\n\nMere naturligt: Dav!'),
+    'Rettet: Hej!\n\nMere naturligt: Dav!'
+  );
+});
+
+test('preserves spaces around bold/italic segments when tokenizing', () => {
+  const tokens = tokenizeMessage('f.eks. **Amazon Ergo** (17,81 s) til at **starte** svaret og **A** *B*');
+  const reconstructed = tokens.map((t) => t.text + t.separator).join('');
+  assert.equal(reconstructed, 'f.eks. Amazon Ergo (17,81 s) til at starte svaret og A B');
 });
 
 test('preserves intentional paragraph breaks', () => {

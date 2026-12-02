@@ -113,7 +113,7 @@ export function selectChatModelsForUsage(
     .map((m) => byLower.get(m.toLowerCase()))
     .filter(Boolean);
 
-  if (options && options.hasNonImageBinary) {
+  if (options && (options.hasBinaryAttachments || options.hasNonImageBinary)) {
     const geminiFirst = resolved.filter((m) => !/^gemma-/i.test(m));
     const gemmaLast = resolved.filter((m) => /^gemma-/i.test(m));
     resolved = [...geminiFirst, ...gemmaLast];
@@ -216,7 +216,7 @@ export function getModelRoundTimeoutMs(
 ) {
   const isGemma = /^gemma-4(?:[.-]|$)/i.test(String(model ?? ''));
   if (round === 0) {
-    if (hasBinaryAttachments) return isGemma && hasMoreModels ? 20_000 : 28_000;
+    if (hasBinaryAttachments) return isGemma && hasMoreModels ? 15_000 : 22_000;
     return isGemma && hasMoreModels ? 12_000 : 20_000;
   }
   return isGemma && hasMoreModels ? 22_000 : 32_000;
@@ -231,6 +231,7 @@ export function getChatLanguageInstruction(language) {
   return `CHAT LANGUAGE & LEVEL LOCK — HIGHEST PRIORITY:
 - Keep normal conversation strictly in ${targetLanguage}, using ${correctionLabels} for optional coaching lines (never Ukrainian labels).
 - COACHING PLACEMENT RULE: Any ${correctionLabels} lines MUST appear at the VERY TOP of your message before the main reply—NEVER at the bottom of your reply and NEVER after "---" or "***" dividers.
+- NEVER echo internal timestamps or system tags (like "[Wed 2026-12-02 15:15 GMT+1]" or "[System ...]") in your reply.
 - BE AN INTERESTING, SUBSTANCE-FIRST FRIEND (NOT A GENERIC TEXTBOOK): Never give shallow filler or vague summaries. If the user asks about recent news, unfamiliar tools/frameworks (e.g. "hvad er X?"), new AI agents/models, architectures, tech, comparisons, or current topics, proactively search the web/news/media first and bring concrete names, architectures, trade-offs, and your honest opinion (up to 6–10 meaningful sentences when the topic warrants depth; 2–4 for quick small talk).
 - STRICT i+1 WORDING CEILING (NEVER i+2 or i+3): Simple, clear wording does NOT mean shallow thinking—express rich, concrete ideas using 85–90% vocabulary and grammar at the learner's observed level (i) plus at most 1–2 useful i+1 words/patterns. Avoid academic jargon and heavy idiom stacks.
 - HELP ESCAPE HATCH (ONLY when asked in Ukrainian or explicitly requested in Ukrainian): ONLY if the learner writes in Ukrainian asking what something means, asks "why" in Ukrainian, says "не зрозумів / простіше", or explicitly asks for a Ukrainian explanation ("українською" / "in Ukrainian" / "på ukrainsk"), reply in two clean parts: (1) first, 1–3 short plain-Ukrainian lines explaining the meaning or rule simply without textbook jargon; (2) after a blank line, a simpler level-i ${targetLanguage} follow-up. NEVER switch to Ukrainian when the learner asks "hvad betyder..." / "hvad er det?" in Danish or "what does... mean?" in English—answer those strictly in ${targetLanguage}!

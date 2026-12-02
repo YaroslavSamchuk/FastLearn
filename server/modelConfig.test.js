@@ -61,10 +61,16 @@ test('allocates exact per-user message tiers across 3.5-flash-lite (5), 3.1-flas
   }
 
   assert.equal(getModelRoundTimeoutMs('gemma-4-31b-it', 0, true), 12_000);
-  assert.equal(getModelRoundTimeoutMs('gemma-4-31b-it', 0, true, true), 20_000);
+  assert.equal(getModelRoundTimeoutMs('gemma-4-31b-it', 0, true, true), 15_000);
   assert.equal(getModelRoundTimeoutMs('gemma-4-26b-a4b-it', 0, false), 20_000);
   assert.equal(getModelRoundTimeoutMs('gemini-3.1-flash-lite', 0, true), 20_000);
 
+  assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, 40, { hasBinaryAttachments: true }), [
+    'gemini-3.1-flash-lite',
+    'gemini-3.5-flash-lite',
+    'gemma-4-31b-it',
+    'gemma-4-26b-a4b-it'
+  ]);
   assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, 40, { hasNonImageBinary: true }), [
     'gemini-3.1-flash-lite',
     'gemini-3.5-flash-lite',
