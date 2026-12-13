@@ -18,7 +18,7 @@ export const THINKING_MODE_OPTIONS: ThinkingModeOption[] = [
     id: 'auto',
     shortLabel: 'Авто',
     title: 'Автоматичне',
-    description: 'Адаптивний баланс під активну модель: швидко на Gemma 4, помірно на Gemini.',
+    description: 'Адаптивний баланс до 6к токенів (роздуми ~3к на Gemini, швидко на Gemma 4).',
     dotClass: 'bg-amber-500',
     icon: Sparkles
   },
@@ -26,7 +26,7 @@ export const THINKING_MODE_OPTIONS: ThinkingModeOption[] = [
     id: 'minimal',
     shortLabel: 'Швидко',
     title: 'Мінімальне (Швидко)',
-    description: 'Майже без паузи на внутрішні роздуми — миттєві живі відповіді.',
+    description: 'Ліміт до 3к токенів (роздуми до 1к) — миттєві живі відповіді.',
     dotClass: 'bg-emerald-500',
     icon: Zap
   },
@@ -34,7 +34,7 @@ export const THINKING_MODE_OPTIONS: ThinkingModeOption[] = [
     id: 'medium',
     shortLabel: 'Середнє',
     title: 'Середнє',
-    description: 'Зважений розбір граматики, файлів і веб-пошуку (помірний ліміт роздумів).',
+    description: 'Звичайний режим до 6к токенів (роздуми до 4к) для граматики, файлів і пошуку.',
     dotClass: 'bg-sky-500',
     icon: Brain
   },
@@ -42,7 +42,7 @@ export const THINKING_MODE_OPTIONS: ThinkingModeOption[] = [
     id: 'high',
     shortLabel: 'Глибоке',
     title: 'Глибоке (Максимум)',
-    description: 'Максимальний бюджет роздумів для складних запитань, аналізу документів і логіки.',
+    description: 'Розширений ліміт до 10к токенів (роздуми до 8к + пріоритет глибокої моделі).',
     dotClass: 'bg-violet-500',
     icon: Cpu
   }

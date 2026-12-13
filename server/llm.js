@@ -177,10 +177,14 @@ export async function streamChatCompletion({
   const searchConfig = getSearchConfigFromEnv();
   const turnBudget = createTurnSearchBudget();
 
+  const resolvedThinkingMode = normalizeThinkingMode(thinkingMode);
+  const maxOutputTokens = getMaxOutputTokensForThinkingMode(resolvedThinkingMode);
+
   const contextTurns = buildChatContextTurns(messages, {
     language,
     timeZone,
-    lockLatestMessage: lockLatestUserMessage,
+    lockLatestMessage: (text, msgLang) =>
+      lockLatestUserMessage(text, msgLang, resolvedThinkingMode),
     maxMessages: MAX_CHAT_HISTORY_MESSAGES,
     volatileContext,
     cacheImmutableHistory: true
@@ -219,8 +223,6 @@ export async function streamChatCompletion({
     .split(',')
     .map((model) => model.trim())
     .filter(Boolean);
-  const resolvedThinkingMode = normalizeThinkingMode(thinkingMode);
-  const maxOutputTokens = getMaxOutputTokensForThinkingMode(resolvedThinkingMode);
   const candidateModels = selectChatModelsForUsage(configuredModels, usedInWindow, {
     hasBinaryAttachments,
     hasNonImageBinary,

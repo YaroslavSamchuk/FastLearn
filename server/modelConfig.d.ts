@@ -3,6 +3,10 @@ export const MAX_FACTS_PER_SCOPE: number;
 export const MAX_CHAT_THINKING_TOKENS: number;
 export type ThinkingMode = 'auto' | 'minimal' | 'medium' | 'high';
 export const THINKING_MODES: ThinkingMode[];
+export const THINKING_MODE_TOKEN_LIMITS: Record<
+  ThinkingMode,
+  { maxOutputTokens: number; thinkingBudget: number }
+>;
 export function normalizeThinkingMode(mode: unknown): ThinkingMode;
 export const DEFAULT_GEMINI_MODEL_LIST: string[];
 export const DEFAULT_GEMINI_MODELS: string;
@@ -22,6 +26,8 @@ export function normalizeServerQuota(
 export function getQuotaUsedInWindow(quota: { remaining?: number; limit?: number } | null | undefined): number;
 
 export function getMaxOutputTokensForThinkingMode(thinkingMode?: ThinkingMode | string): number;
+
+export function getThinkingTokenBudget(thinkingMode?: ThinkingMode | string): number;
 
 export function selectChatModelsForUsage(
   models?: string[] | string,
@@ -107,4 +113,8 @@ export function buildSystemPrompt(
 ): string;
 
 export function buildPrimingAcknowledgement(language?: 'da' | 'en'): string;
-export function lockLatestUserMessage(content: string, language: 'da' | 'en'): string;
+export function lockLatestUserMessage(
+  content: string,
+  language: 'da' | 'en',
+  thinkingMode?: ThinkingMode | string
+): string;

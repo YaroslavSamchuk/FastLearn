@@ -1,7 +1,14 @@
 export const MAX_FACT_CHARS = 200;
 export const MAX_FACTS_PER_SCOPE = 100;
-export const MAX_CHAT_THINKING_TOKENS = 4096;
+export const MAX_CHAT_THINKING_TOKENS = 4_000;
 export const THINKING_MODES = ['auto', 'minimal', 'medium', 'high'];
+
+export const THINKING_MODE_TOKEN_LIMITS = {
+  minimal: { maxOutputTokens: 3_000, thinkingBudget: 1_000 },
+  auto: { maxOutputTokens: 6_000, thinkingBudget: 3_000 },
+  medium: { maxOutputTokens: 6_000, thinkingBudget: 4_000 },
+  high: { maxOutputTokens: 10_000, thinkingBudget: 8_000 }
+};
 
 export function normalizeThinkingMode(mode) {
   return mode === 'minimal' || mode === 'medium' || mode === 'high' ? mode : 'auto';
@@ -90,9 +97,12 @@ export function getQuotaUsedInWindow(quota) {
 
 export function getMaxOutputTokensForThinkingMode(thinkingMode = 'auto') {
   const mode = normalizeThinkingMode(thinkingMode);
-  if (mode === 'high') return 20_480;
-  if (mode === 'minimal') return 4_096;
-  return 8_192;
+  return THINKING_MODE_TOKEN_LIMITS[mode].maxOutputTokens;
+}
+
+export function getThinkingTokenBudget(thinkingMode = 'auto') {
+  const mode = normalizeThinkingMode(thinkingMode);
+  return THINKING_MODE_TOKEN_LIMITS[mode].thinkingBudget;
 }
 
 /**
@@ -183,10 +193,11 @@ export function getFastModelCandidates(models = DEFAULT_GEMINI_MODEL_LIST, limit
 export function getThinkingConfig(model, thinkingMode = 'auto') {
   const normalized = String(model ?? '').toLowerCase();
   const mode = normalizeThinkingMode(thinkingMode);
+  const tokenBudget = getThinkingTokenBudget(mode);
 
   if (mode === 'minimal') {
-    if (normalized.includes('gemini-2.5')) {
-      return { thinkingBudget: 0 };
+    if (normalized.includes('gemini-2.5') || /^gemini-3-flash-preview(?:-|$)/.test(normalized)) {
+      return { thinkingBudget: tokenBudget };
     }
     if (
       normalized === 'gemini-flash-lite-latest' ||
@@ -202,7 +213,7 @@ export function getThinkingConfig(model, thinkingMode = 'auto') {
 
   if (mode === 'high') {
     if (normalized.includes('gemini-2.5') || /^gemini-3-flash-preview(?:-|$)/.test(normalized)) {
-      return { thinkingBudget: 12288 };
+      return { thinkingBudget: tokenBudget };
     }
     if (
       normalized === 'gemini-flash-lite-latest' ||
@@ -216,12 +227,8 @@ export function getThinkingConfig(model, thinkingMode = 'auto') {
     return null;
   }
 
-  if (normalized.includes('gemini-2.5')) {
-    return { thinkingBudget: 4096 };
-  }
-
-  if (/^gemini-3-flash-preview(?:-|$)/.test(normalized)) {
-    return { thinkingBudget: 4096 };
+  if (normalized.includes('gemini-2.5') || /^gemini-3-flash-preview(?:-|$)/.test(normalized)) {
+    return { thinkingBudget: tokenBudget };
   }
 
   if (/^gemma-4(?:[.-]|$)/.test(normalized)) {
@@ -772,6 +779,13 @@ export function buildPrimingAcknowledgement(language = 'da') {
     : 'Understood. I will talk like a sharp, curious friend in English, proactively search the web for fresh or technical topics, keep phrasing at strict i+1 without jumping 2–3 levels ahead, place any coaching neatly in Corrected:/Why:/More natural: headers at the top, and give brief Ukrainian explanations whenever you ask for help.';
 }
 
-export function lockLatestUserMessage(content, language) {
-  return `${getChatLanguageInstruction(language)}\n\nLATEST USER MESSAGE:\n${content}`;
+export function lockLatestUserMessage(content, language, thinkingMode = 'auto') {
+  const mode = normalizeThinkingMode(thinkingMode);
+  const modeHint =
+    mode === 'high'
+      ? '\n[THINKING MODE: HIGH — Analyze thoroughly step-by-step internally before answering: verify grammar details, uploaded files, tool evidence, and concrete trade-offs while keeping visible phrasing clean at i+1.]'
+      : mode === 'minimal'
+        ? '\n[THINKING MODE: MINIMAL — Keep internal reasoning brief and answer crisply and directly.]'
+        : '';
+  return `${getChatLanguageInstruction(language)}${modeHint}\n\nLATEST USER MESSAGE:\n${content}`;
 }

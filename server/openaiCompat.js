@@ -7,7 +7,11 @@ import {
 } from './historyCompactor.js';
 import { FILE_TOOL_NAMES } from './fileVault.js';
 import { selectStickyKeyOrder } from './geminiFiles.js';
-import { MAX_CHAT_THINKING_TOKENS, normalizeThinkingMode } from './modelConfig.js';
+import {
+  getMaxOutputTokensForThinkingMode,
+  getThinkingTokenBudget,
+  normalizeThinkingMode
+} from './modelConfig.js';
 import { SEARCH_TOOL_NAMES, executeSearchBatch } from './searchRouter.js';
 
 export const DEFAULT_GROQ_MODELS = [
@@ -61,12 +65,12 @@ export function getOpenAIReasoningParams(providerId, model, mode = 'chat', think
   const level = normalizeThinkingMode(thinkingMode);
 
   if (normalizedProvider === 'openrouter') {
-    if (mode === 'fast' || level === 'minimal') {
+    if (mode === 'fast') {
       return { reasoning: { max_tokens: 0, exclude: true } };
     }
     return {
       reasoning: {
-        max_tokens: level === 'high' ? 8192 : MAX_CHAT_THINKING_TOKENS,
+        max_tokens: getThinkingTokenBudget(level),
         exclude: true
       }
     };
@@ -446,7 +450,7 @@ export async function runOpenAIChatCompletion({
               model,
               messages: activeMessages,
               temperature: 0.72,
-              max_tokens: normalizeThinkingMode(thinkingMode) === 'high' ? 8192 : 4096,
+              max_tokens: getMaxOutputTokensForThinkingMode(thinkingMode),
               ...getOpenAIReasoningParams(target.id, model, 'chat', thinkingMode),
               ...(target.id === 'groq' && activeChatId ? { prompt_cache_key: activeChatId } : {}),
               ...(toolsEnabled

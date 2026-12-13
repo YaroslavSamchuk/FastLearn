@@ -712,7 +712,8 @@ function buildContents(
   memories: UserMemories,
   timeZone: string,
   chatMemory?: ChatContextMemory | null,
-  chatFiles: ChatFileVaultEntry[] = []
+  chatFiles: ChatFileVaultEntry[] = [],
+  thinkingMode: ThinkingMode = 'auto'
 ) {
   const latestMsg = messages[messages.length - 1];
   const prevMsg = messages.length > 1 ? messages[messages.length - 2] : undefined;
@@ -724,7 +725,8 @@ function buildContents(
   const contextTurns = buildChatContextTurns(messages, {
     language,
     timeZone,
-    lockLatestMessage: lockLatestUserMessage,
+    lockLatestMessage: (text: string, msgLang: 'da' | 'en') =>
+      lockLatestUserMessage(text, msgLang, thinkingMode),
     maxMessages: MAX_CHAT_HISTORY_MESSAGES,
     volatileContext,
     cacheImmutableHistory: true
@@ -889,7 +891,8 @@ async function generateReply(
     memories,
     timeZone,
     chatMemory,
-    chatFiles
+    chatFiles,
+    thinkingMode
   );
   const latestUserMsg = messages[messages.length - 1];
   const makeAfterStream =
