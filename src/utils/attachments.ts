@@ -1,13 +1,18 @@
 // language: TypeScript, file: src/utils/attachments.ts, target: Web / Mobile Browser
-import { ChatAttachmentMeta, ChatAttachmentPayload } from '../types.ts';
+import type { ChatAttachmentMeta, ChatAttachmentPayload } from '../types.ts';
 import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   isSupportedBinaryAttachmentMime
 } from '../../server/historyCompactor.js';
 import { MAX_VERBATIM_FILE_TEXT_CHARS } from '../../server/fileVault.js';
+import {
+  extractOfficeDocumentTextFromBuffer,
+  isSupportedOfficeDocument
+} from './officeParser.ts';
 
 export const MAX_ATTACHMENTS = MAX_ATTACHMENTS_PER_MESSAGE;
 const MAX_RAW_IMAGE_BYTES = 16 * 1024 * 1024;
+const MAX_RAW_DOCUMENT_BYTES = 16 * 1024 * 1024;
 const MAX_RAW_BINARY_BYTES = 8 * 1024 * 1024;
 const MAX_RAW_TEXT_BYTES = 2 * 1024 * 1024;
 const DIRECT_IMAGE_MAX_BYTES = 2_500_000;
@@ -39,7 +44,31 @@ const TEXT_EXTENSIONS = new Set([
   'sh',
   'env',
   'ini',
-  'toml'
+  'toml',
+  'tex',
+  'bib',
+  'rst',
+  'adoc',
+  'org',
+  'c',
+  'cpp',
+  'h',
+  'hpp',
+  'java',
+  'cs',
+  'go',
+  'rs',
+  'php',
+  'rb',
+  'kt',
+  'swift',
+  'r',
+  'conf',
+  'cfg',
+  'properties',
+  'svg',
+  'ics',
+  'eml'
 ]);
 
 const EXT_TO_MIME: Record<string, string> = {
@@ -66,7 +95,12 @@ const EXT_TO_MIME: Record<string, string> = {
   csv: 'text/csv',
   json: 'application/json',
   html: 'text/html',
-  xml: 'application/xml'
+  xml: 'application/xml',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  odt: 'application/vnd.oasis.opendocument.text',
+  rtf: 'application/rtf'
 };
 
 export function formatAttachmentSize(bytes: number): string {
@@ -231,6 +265,39 @@ export async function prepareAttachmentsForSend(
           rawText.length > MAX_VERBATIM_FILE_TEXT_CHARS
             ? rawText.slice(0, MAX_VERBATIM_FILE_TEXT_CHARS)
             : rawText;
+        items.push({
+          meta: {
+            id,
+            name: file.name,
+            mimeType,
+            size: file.size,
+            textExcerpt: storedText.trim().slice(0, 200)
+          },
+          payload: {
+            name: file.name,
+            mimeType,
+            size: file.size,
+            textContent: storedText
+          }
+        });
+        continue;
+      }
+
+      if (isSupportedOfficeDocument(file.name, mimeType)) {
+        if (file.size > MAX_RAW_DOCUMENT_BYTES) {
+          rejected.push(`${file.name} (> 16 МБ)`);
+          continue;
+        }
+        const buffer = await file.arrayBuffer();
+        const extractedText = await extractOfficeDocumentTextFromBuffer(file.name, mimeType, buffer);
+        if (!extractedText.trim()) {
+          rejected.push(`${file.name} (порожній або без тексту)`);
+          continue;
+        }
+        const storedText =
+          extractedText.length > MAX_VERBATIM_FILE_TEXT_CHARS
+            ? extractedText.slice(0, MAX_VERBATIM_FILE_TEXT_CHARS)
+            : extractedText;
         items.push({
           meta: {
             id,

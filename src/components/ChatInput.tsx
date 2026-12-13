@@ -546,7 +546,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               Відпустіть файл, щоб прикріпити
             </p>
             <p className="text-[12px] text-[#736d65] dark:text-[#8a847c]">
-              До {MAX_ATTACHMENTS} файлів · фото, PDF, текст, код, аудіо
+              До {MAX_ATTACHMENTS} файлів · фото, PDF, DOCX, PPTX, XLSX, код, текст, аудіо
             </p>
           </div>
         </div>
