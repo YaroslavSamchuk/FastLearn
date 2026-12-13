@@ -4,8 +4,11 @@ import {
   appendRecoveredSearchEvidenceToTurns,
   buildChatContextTurns,
   buildChatMemoryContextBlock,
+  buildStableChatAnchorBlock,
+  buildVolatileTurnContext,
   compactActiveContentsToolHistory,
   compactMessagesSources,
+  computeCacheAlignedWindowStart,
   extractSearchDigest,
   formatAssistantContextWithSources,
   formatMessageTimestamp,
@@ -14,6 +17,7 @@ import {
   sanitizeAttachmentPayloads,
   selectDynamicChatMemories
 } from './historyCompactor.js';
+import { selectStickyKeyOrder } from './geminiFiles.js';
 
 test('extracts deduplicated compact sources capped at 15 items', () => {
   const results = Array.from({ length: 20 }, (_, i) => ({
@@ -277,4 +281,63 @@ test('dynamically recalls older files/pages by relevance and merges rolling summ
   const flooded = mergeChatMemory(merged, { notes: pageFlood });
   assert.equal(flooded.notes.filter((n) => n.kind === 'page').length, 8);
   assert.equal(flooded.notes.some((n) => n.title === 'tencent_hy4_benchmark.png'), true);
+});
+
+test('keeps historical prefix byte-for-byte immutable for Context Caching while isolating volatile context to the last turn', () => {
+  const historyBase = [
+    { role: 'user', content: 'Question 1', createdAt: '2026-12-10T10:00:00Z' },
+    {
+      role: 'assistant',
+      content: 'Answer 1',
+      createdAt: '2026-12-10T10:01:00Z',
+      sources: [{ site: 'example.com', title: 'Doc 1', note: 'Fact A' }]
+    },
+    { role: 'user', content: 'Question 2', createdAt: '2026-12-10T10:02:00Z' }
+  ];
+
+  const memory = {
+    rollingSummary: 'Earlier goals',
+    notes: [{ id: 'f1', kind: 'file', title: 'spec.txt', summary: 'Important numbers', createdAt: '2026-12-10T09:00:00Z', pinned: true }]
+  };
+
+  const turnsStep1 = buildChatContextTurns(historyBase, {
+    timeZone: 'UTC',
+    volatileContext: buildVolatileTurnContext(historyBase, memory, 'Question 2')
+  });
+
+  const historyNext = [
+    ...historyBase,
+    {
+      role: 'assistant',
+      content: 'Answer 2',
+      createdAt: '2026-12-10T10:03:00Z',
+      sources: [{ site: 'docs.org', title: 'Doc 2', note: 'Fact B' }]
+    },
+    { role: 'user', content: 'Question 3 about spec.txt', createdAt: '2026-12-10T10:04:00Z' }
+  ];
+
+  const turnsStep2 = buildChatContextTurns(historyNext, {
+    timeZone: 'UTC',
+    volatileContext: buildVolatileTurnContext(historyNext, memory, 'Question 3 about spec.txt')
+  });
+
+  // Historical turns 0 & 1 remain bit-for-bit identical across turns (sources stay out of old assistant turns)
+  assert.deepEqual(turnsStep2[0], turnsStep1[0]);
+  assert.deepEqual(turnsStep2[1], turnsStep1[1]);
+  assert.match(turnsStep2[4].parts[0].text, /RECENT WEB SOURCES CONTEXT/);
+  assert.match(turnsStep2[4].parts[0].text, /spec\.txt/);
+  assert.match(buildStableChatAnchorBlock(memory), /Earlier goals/);
+
+  // Cache-aligned stride pins window start across 12 consecutive turns after hitting 41
+  assert.equal(computeCacheAlignedWindowStart(41, 0), 0);
+  const startAt42 = computeCacheAlignedWindowStart(42, 0);
+  assert.equal(startAt42, 12);
+  assert.equal(computeCacheAlignedWindowStart(48, startAt42), 12);
+  assert.equal(computeCacheAlignedWindowStart(53, startAt42), 12);
+  assert.equal(computeCacheAlignedWindowStart(54, startAt42), 24);
+
+  // Sticky key selection stays deterministic for the same chatId
+  const keys = ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'];
+  assert.deepEqual(selectStickyKeyOrder(keys, 'chat_abc'), selectStickyKeyOrder(keys, 'chat_abc'));
+  assert.equal(selectStickyKeyOrder(keys, 'chat_abc').length, 6);
 });

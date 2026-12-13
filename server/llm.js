@@ -17,7 +17,8 @@ import {
   MAX_CHAT_HISTORY_MESSAGES,
   appendRecoveredSearchEvidenceToTurns,
   buildChatContextTurns,
-  buildChatMemoryContextBlock,
+  buildStableChatAnchorBlock,
+  buildVolatileTurnContext,
   compactActiveContentsToolHistory,
   extractSearchDigest,
   sanitizeChatMemory,
@@ -29,7 +30,7 @@ import {
   executeChatFileTool,
   sanitizeChatFileEntries
 } from './fileVault.js';
-import { fingerprintApiKey, uploadGeminiFile } from './geminiFiles.js';
+import { fingerprintApiKey, hashAffinityKey, uploadGeminiFile } from './geminiFiles.js';
 import { distillChatTurnMemory } from './memoryDistiller.js';
 import {
   getOpenAIProviderTargets,
@@ -81,12 +82,16 @@ class KeyRotator {
   }
 
   // Returns keys for a new request:
-  // Starts with the NEXT key in line (round-robin on every new request)
-  getKeysForRequest() {
+  // Uses sticky session affinity when affinityKey (chatId) is provided so repeated turns hit warm KV cache.
+  getKeysForRequest(affinityKey = '') {
     if (this.keyEntries.length === 0) return [];
 
-    const startIndex = this.requestCounter % this.keyEntries.length;
-    this.requestCounter = (this.requestCounter + 1) % 1000000;
+    const startIndex = affinityKey
+      ? hashAffinityKey(affinityKey) % this.keyEntries.length
+      : this.requestCounter % this.keyEntries.length;
+    if (!affinityKey) {
+      this.requestCounter = (this.requestCounter + 1) % 1000000;
+    }
 
     const ordered = [];
     for (let i = 0; i < this.keyEntries.length; i++) {
@@ -100,7 +105,7 @@ class KeyRotator {
     const coolingKeys = ordered.filter(e => e.cooldownUntil > now).sort((a, b) => a.cooldownUntil - b.cooldownUntil);
 
     const result = [...readyKeys, ...coolingKeys].map(e => e.key);
-    console.log(`[KeyRotator] Request #${this.requestCounter} starting with Key #${startIndex + 1} (${result[0]?.slice(0, 6)}...). Total ready: ${readyKeys.length}/${this.keyEntries.length}`);
+    console.log(`[KeyRotator] ${affinityKey ? `Sticky(${affinityKey.slice(0, 8)})` : `RR #${this.requestCounter}`} -> Key #${startIndex + 1} (${result[0]?.slice(0, 6)}...). Ready: ${readyKeys.length}/${this.keyEntries.length}`);
     return result;
   }
 
@@ -165,9 +170,10 @@ export async function streamChatCompletion({
   const queryContext = `${prevTurnMsg?.content || ''}\n${latestUserMsg?.content || ''}`;
   const cleanChatMemory = sanitizeChatMemory(chatMemory);
   const cleanChatFiles = sanitizeChatFileEntries(chatFiles);
-  const chatMemoryBlock = buildChatMemoryContextBlock(cleanChatMemory, queryContext);
+  const stableChatAnchor = buildStableChatAnchorBlock(cleanChatMemory);
   const chatFilesBlock = buildChatFileCatalogBlock(cleanChatFiles, cleanChatMemory.notes);
-  const systemPrompt = buildSystemPrompt(language, userMemories, toolsEnabled, chatMemoryBlock, chatFilesBlock);
+  const systemPrompt = buildSystemPrompt(language, userMemories, toolsEnabled, stableChatAnchor, chatFilesBlock);
+  const volatileContext = buildVolatileTurnContext(messages, cleanChatMemory, queryContext);
   const searchConfig = getSearchConfigFromEnv();
   const turnBudget = createTurnSearchBudget();
 
@@ -175,7 +181,9 @@ export async function streamChatCompletion({
     language,
     timeZone,
     lockLatestMessage: lockLatestUserMessage,
-    maxMessages: MAX_CHAT_HISTORY_MESSAGES
+    maxMessages: MAX_CHAT_HISTORY_MESSAGES,
+    volatileContext,
+    cacheImmutableHistory: true
   });
 
   // Initial priming + 15-message chronological window + latest message language lock
@@ -219,8 +227,8 @@ export async function streamChatCompletion({
     thinkingMode: resolvedThinkingMode
   });
 
-  // Get ordered keys starting with the NEXT key in line for this new request
-  const requestKeys = keyRotator.getKeysForRequest();
+  // Get ordered keys using sticky chat affinity so prompt/context cache stays hot on the same key project.
+  const requestKeys = keyRotator.getKeysForRequest(activeChatId);
   const openAiTargets = getOpenAIProviderTargets(process.env);
 
   let success = false;
@@ -296,6 +304,7 @@ export async function streamChatCompletion({
         let activeContents = buildGeminiAttemptContents(baseWithRecovered, key);
         let finalCleanText = '';
         let totalThoughtsTokens = 0;
+        let totalCachedTokens = 0;
         const allSearchResults = [...gatheredSearchResults];
         const issuedFileRefs = [];
 
@@ -360,6 +369,7 @@ export async function streamChatCompletion({
           keyRotator.reportSuccess(key);
           const data = await res.json();
           totalThoughtsTokens += Number(data?.usageMetadata?.thoughtsTokenCount) || 0;
+          totalCachedTokens += Number(data?.usageMetadata?.cachedContentTokenCount) || 0;
           const parts = data.candidates?.[0]?.content?.parts || [];
           const functionCallParts = parts.filter((p) => p && typeof p === 'object' && p.functionCall);
 
@@ -506,7 +516,9 @@ export async function streamChatCompletion({
               model,
               thinkingMode: resolvedThinkingMode,
               thinkingConfig,
-              thoughtsTokens: totalThoughtsTokens
+              thoughtsTokens: totalThoughtsTokens,
+              cachedTokens: totalCachedTokens,
+              stickyKeyHint: fingerprintApiKey(key)
             });
           }
           await streamWords(finalCleanText, onToken);
@@ -590,6 +602,7 @@ export async function streamChatCompletion({
       toolDeclarations: AI_TOOLS,
       enableTools: toolsEnabled,
       thinkingMode: resolvedThinkingMode,
+      activeChatId,
       searchConfig,
       turnBudget,
       priorSearchResults: gatheredSearchResults,
@@ -614,6 +627,13 @@ export async function streamChatCompletion({
     });
     if (fallbackResult.ok) {
       const cleanFallback = stripEchoedTimestampPrefix(fallbackResult.text).trim() || fallbackResult.text;
+      if (onMeta) {
+        onMeta({
+          model: fallbackResult.model,
+          thinkingMode: resolvedThinkingMode,
+          cachedTokens: fallbackResult.cachedTokens || 0
+        });
+      }
       await streamWords(cleanFallback, onToken);
       if (onChatMemory) {
         const distilled = await distillChatTurnMemory({

@@ -5,6 +5,7 @@ import { extractSiteHost } from './searchRouter.js';
 export const MAX_COMPACT_SOURCES = 15;
 export const DETAILED_ASSISTANT_TURNS = 3;
 export const MAX_CHAT_HISTORY_MESSAGES = 41;
+export const CACHE_WINDOW_STRIDE = 12;
 export const MAX_CONTEXT_SOURCES_RECENT = 8;
 export const MAX_CONTEXT_SOURCES_OLDER = 4;
 export const MAX_SOURCE_HISTORY_TURNS = 6;
@@ -168,8 +169,99 @@ export function formatMessageTimestamp(createdAt, timeZone = 'UTC') {
 }
 
 /**
- * Build chronological chat turns (up to 15 messages) with compact source notes
- * and per-message date/time prefixes for model orientation.
+ * Computes a cache-aligned starting index for long conversations so the active window slides in
+ * batches (stride=12) instead of evicting 1 message on every turn and invalidating the KV prefix cache.
+ */
+export function computeCacheAlignedWindowStart(
+  totalMessages,
+  compactedThrough = 0,
+  maxMessages = MAX_CHAT_HISTORY_MESSAGES,
+  stride = CACHE_WINDOW_STRIDE
+) {
+  const total = Math.max(0, Math.floor(Number(totalMessages) || 0));
+  if (total <= maxMessages) return 0;
+
+  const safeStride = Math.max(2, Math.floor(Number(stride) || CACHE_WINDOW_STRIDE));
+  const rawThrough = Math.max(0, Math.floor(Number(compactedThrough) || 0));
+  let start = Math.min(rawThrough, Math.max(0, total - 1));
+  if (total - start > maxMessages) {
+    const overflow = total - start - maxMessages;
+    const steps = Math.max(1, Math.ceil(overflow / safeStride));
+    start = Math.min(total - Math.max(1, maxMessages - safeStride), start + steps * safeStride);
+  }
+  return start;
+}
+
+/**
+ * Builds the cache-stable session anchor containing only long-lived rolling summary text.
+ */
+export function buildStableChatAnchorBlock(chatMemory) {
+  const sanitized = sanitizeChatMemory(chatMemory);
+  if (!sanitized.rollingSummary) return '';
+  return `[EARLIER CONVERSATION SUMMARY — older turns before the active window]\n${sanitized.rollingSummary}`;
+}
+
+/**
+ * Collects volatile per-turn context (recent checked web sources/breadcrumbs + relevant recalled notes)
+ * to inject strictly inside the LATEST user turn so earlier turns stay bit-for-byte immutable for Context Caching.
+ */
+export function buildVolatileTurnContext(messages, chatMemory, queryText = '') {
+  const sections = [];
+  const sanitized = sanitizeChatMemory(chatMemory);
+  const selectedNotes = selectDynamicChatMemories(sanitized.notes, queryText, 12);
+
+  if (selectedNotes.length > 0) {
+    const lines = selectedNotes.map((note) => {
+      const label = note.kind === 'file' ? 'FILE' : note.kind === 'page' ? 'PAGE' : 'NOTE';
+      const urlPart = note.url ? ` (${note.url})` : '';
+      return `- [${label}] ${note.title}${urlPart}: ${note.summary}`;
+    });
+    sections.push(
+      `[RELEVANT LONG-TERM MEMORY RECALL — files & recent page breadcrumbs matching this turn]\n${lines.join('\n')}`
+    );
+  }
+
+  if (Array.isArray(messages) && messages.length > 0) {
+    let assistantAge = 0;
+    const recentSourceLines = [];
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i];
+      if (!msg || msg.role !== 'assistant') continue;
+      assistantAge += 1;
+      if (assistantAge > MAX_SOURCE_HISTORY_TURNS) break;
+      if (!Array.isArray(msg.sources) || msg.sources.length === 0) continue;
+
+      const compactOnly = assistantAge > DETAILED_ASSISTANT_TURNS;
+      const maxItems = compactOnly ? MAX_CONTEXT_SOURCES_OLDER : MAX_CONTEXT_SOURCES_RECENT;
+      const cleaned = sanitizeMessageSources(msg.sources, { compactOnly, maxItems });
+      if (cleaned.length === 0) continue;
+
+      if (compactOnly) {
+        recentSourceLines.push(
+          `Turn -${assistantAge} (breadcrumb, re-search if needed): ${cleaned.map((s) => `${s.site} (${s.title})`).join('; ')}`
+        );
+      } else {
+        recentSourceLines.push(
+          `Turn -${assistantAge}: ${cleaned
+            .map((s) => (s.note ? `${s.site} — ${s.title}: ${s.note}` : `${s.site} — ${s.title}`))
+            .join(' | ')}`
+        );
+      }
+    }
+
+    if (recentSourceLines.length > 0) {
+      sections.push(
+        `[RECENT WEB SOURCES CONTEXT]\n${recentSourceLines.reverse().join('\n')}`
+      );
+    }
+  }
+
+  return sections.join('\n\n');
+}
+
+/**
+ * Build chronological chat turns with append-only prefix stability (immutable historical assistant turns)
+ * and optional volatile suffix placed cleanly at the very end for maximum Prompt / Context Caching hit rate.
  */
 export function buildChatContextTurns(
   messages,
@@ -178,7 +270,9 @@ export function buildChatContextTurns(
     timeZone = 'UTC',
     lockLatestMessage,
     maxMessages = MAX_CHAT_HISTORY_MESSAGES,
-    nowIso = new Date().toISOString()
+    nowIso = new Date().toISOString(),
+    volatileContext = '',
+    cacheImmutableHistory = true
   } = {}
 ) {
   let windowMessages = Array.isArray(messages) ? messages.slice(-maxMessages) : [];
@@ -217,12 +311,14 @@ export function buildChatContextTurns(
     let text;
     const extraParts = [];
     if (message.role === 'assistant') {
-      const withSources = formatAssistantContextWithSources(
-        message.content,
-        message.sources,
-        assistantAges[index] || 1
-      );
-      text = stamp ? `${stamp}\n${withSources}` : withSources;
+      const body = cacheImmutableHistory
+        ? message.content
+        : formatAssistantContextWithSources(
+            message.content,
+            message.sources,
+            assistantAges[index] || 1
+          );
+      text = stamp ? `${stamp}\n${body}` : body;
     } else {
       const rawContent = typeof message.content === 'string' ? message.content.trim() : '';
       const fallbackAttachmentText =
@@ -258,9 +354,13 @@ export function buildChatContextTurns(
           ? `${fallbackAttachmentText}\n[Earlier attached files: ${textNotes.join(', ')}]`
           : fallbackAttachmentText;
       const stamped = stamp ? `${stamp}\n${contentWithNote}` : contentWithNote;
+      const withVolatile =
+        isLatestUser && typeof volatileContext === 'string' && volatileContext.trim()
+          ? `${volatileContext.trim()}\n\n${stamped}`
+          : stamped;
       text = isLatestUser && typeof lockLatestMessage === 'function'
-        ? lockLatestMessage(stamped, language)
-        : stamped;
+        ? lockLatestMessage(withVolatile, language)
+        : withVolatile;
     }
 
     return {

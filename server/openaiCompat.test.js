@@ -221,3 +221,38 @@ test('buildOpenAIMessages preserves image inlineData as OpenAI image_url parts',
     ]
   });
 });
+
+test('passes Groq prompt_cache_key for activeChatId and captures cachedTokens usage telemetry', async () => {
+  let seenCacheKey = '';
+  const res = await runOpenAIChatCompletion({
+    targets: [
+      {
+        id: 'groq',
+        label: 'Groq',
+        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+        keys: ['k1', 'k2'],
+        models: ['qwen/qwen3.8-27b'],
+        extraHeaders: {}
+      }
+    ],
+    systemPrompt: 'Static base',
+    contextTurns: [{ role: 'user', parts: [{ text: 'Hej' }] }],
+    activeChatId: 'chat_sticky_42',
+    enableTools: false,
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      seenCacheKey = body.prompt_cache_key || '';
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'Hej igen!' } }],
+          usage: { prompt_tokens: 1500, prompt_tokens_details: { cached_tokens: 1280 } }
+        }),
+        { status: 200 }
+      );
+    }
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(seenCacheKey, 'chat_sticky_42');
+  if (res.ok) assert.equal(res.cachedTokens, 1280);
+});

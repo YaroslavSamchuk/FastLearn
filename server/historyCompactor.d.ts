@@ -1,6 +1,7 @@
 export const MAX_COMPACT_SOURCES: number;
 export const DETAILED_ASSISTANT_TURNS: number;
 export const MAX_CHAT_HISTORY_MESSAGES: number;
+export const CACHE_WINDOW_STRIDE: number;
 export const MAX_CONTEXT_SOURCES_RECENT: number;
 export const MAX_CONTEXT_SOURCES_OLDER: number;
 export const MAX_SOURCE_HISTORY_TURNS: number;
@@ -74,6 +75,18 @@ export function stripEchoedTimestampPrefix(text: string): string;
 
 export function sanitizeTimeZone(timeZone: unknown): string;
 export function sanitizeCreatedAt(value: unknown): string | undefined;
+export function computeCacheAlignedWindowStart(
+  totalMessages: number,
+  compactedThrough?: number,
+  maxMessages?: number,
+  stride?: number
+): number;
+export function buildStableChatAnchorBlock(chatMemory: unknown): string;
+export function buildVolatileTurnContext(
+  messages: Array<{ role?: string; content?: string; sources?: CompactSource[] }>,
+  chatMemory: unknown,
+  queryText?: string
+): string;
 export function formatMessageTimestamp(createdAt: unknown, timeZone?: string): string;
 export function buildChatContextTurns(
   messages: Array<{
@@ -89,6 +102,8 @@ export function buildChatContextTurns(
     lockLatestMessage?: (content: string, language: 'da' | 'en') => string;
     maxMessages?: number;
     nowIso?: string;
+    volatileContext?: string;
+    cacheImmutableHistory?: boolean;
   }
 ): Array<{ role: 'user' | 'model'; parts: GeminiPart[] }>;
 

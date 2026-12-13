@@ -103,6 +103,8 @@ interface StreamChatMeta {
   thinkingMode?: ThinkingMode;
   thinkingConfig?: Record<string, unknown> | null;
   thoughtsTokens?: number;
+  cachedTokens?: number;
+  stickyKeyHint?: string;
 }
 
 interface StreamChatResult {
@@ -210,7 +212,9 @@ function parseSseEvent(
           ...(m.thinkingConfig && typeof m.thinkingConfig === 'object'
             ? { thinkingConfig: m.thinkingConfig as Record<string, unknown> }
             : {}),
-          ...(typeof m.thoughtsTokens === 'number' ? { thoughtsTokens: m.thoughtsTokens } : {})
+          ...(typeof m.thoughtsTokens === 'number' ? { thoughtsTokens: m.thoughtsTokens } : {}),
+          ...(typeof m.cachedTokens === 'number' ? { cachedTokens: m.cachedTokens } : {}),
+          ...(typeof m.stickyKeyHint === 'string' ? { stickyKeyHint: m.stickyKeyHint } : {})
         }
       };
     }
@@ -456,7 +460,9 @@ export async function streamChat({
       ...(latestMeta ? {
         workerVersion: latestMeta.workerVersion,
         thinkingConfig: latestMeta.thinkingConfig,
-        thoughtsTokens: latestMeta.thoughtsTokens
+        thoughtsTokens: latestMeta.thoughtsTokens,
+        cachedTokens: latestMeta.cachedTokens ?? 0,
+        ...(latestMeta.stickyKeyHint ? { stickyKeyHint: latestMeta.stickyKeyHint } : {})
       } : { workerStale: true })
     });
 

@@ -7,6 +7,8 @@ export interface GeminiUploadedFileRef {
 }
 
 export function fingerprintApiKey(apiKey: string): string;
+export function hashAffinityKey(value: string): number;
+export function selectStickyKeyOrder<T>(items: T[], affinityKey?: string): T[];
 export function base64ToUint8Array(base64: string): Uint8Array;
 export function uploadGeminiFile(options: {
   apiKey: string;

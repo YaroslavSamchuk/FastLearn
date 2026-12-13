@@ -20,6 +20,30 @@ export function fingerprintApiKey(apiKey) {
   return `k_${hashHi.toString(16).padStart(8, '0')}${hashLo.toString(16).padStart(8, '0')}`;
 }
 
+export function hashAffinityKey(value) {
+  if (typeof value !== 'string' || !value) return 0;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Orders API keys deterministically by session/chat affinity so repeated turns in the same chat
+ * consistently hit the same warm context cache and Gemini Files API project before failing over.
+ */
+export function selectStickyKeyOrder(items, affinityKey = '') {
+  if (!Array.isArray(items) || items.length < 2) {
+    return Array.isArray(items) ? items.slice() : [];
+  }
+  const cleanKey = typeof affinityKey === 'string' ? affinityKey.trim() : '';
+  if (!cleanKey) return items.slice();
+  const start = hashAffinityKey(cleanKey) % items.length;
+  return [...items.slice(start), ...items.slice(0, start)];
+}
+
 export function base64ToUint8Array(base64) {
   if (typeof base64 !== 'string' || !base64) return new Uint8Array(0);
   const cleaned = base64.replace(/\s+/g, '');

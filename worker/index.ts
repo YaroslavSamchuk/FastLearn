@@ -37,7 +37,8 @@ import {
   MAX_CHAT_HISTORY_MESSAGES,
   appendRecoveredSearchEvidenceToTurns,
   buildChatContextTurns,
-  buildChatMemoryContextBlock,
+  buildStableChatAnchorBlock,
+  buildVolatileTurnContext,
   compactActiveContentsToolHistory,
   compactMessagesSources,
   extractSearchDigest,
@@ -60,7 +61,7 @@ import {
   type ChatFileVaultEntry,
   type IssuedFileRefEvent
 } from '../server/fileVault.js';
-import { fingerprintApiKey, uploadGeminiFile } from '../server/geminiFiles.js';
+import { fingerprintApiKey, selectStickyKeyOrder, uploadGeminiFile } from '../server/geminiFiles.js';
 import { distillChatTurnMemory } from '../server/memoryDistiller.js';
 import {
   SEARCH_TOOL_NAMES,
@@ -716,14 +717,17 @@ function buildContents(
   const latestMsg = messages[messages.length - 1];
   const prevMsg = messages.length > 1 ? messages[messages.length - 2] : undefined;
   const queryContext = `${prevMsg?.content ?? ''}\n${latestMsg?.content ?? ''}`;
-  const chatMemoryBlock = buildChatMemoryContextBlock(chatMemory, queryContext);
+  const stableChatAnchor = buildStableChatAnchorBlock(chatMemory);
   const chatFilesBlock = buildChatFileCatalogBlock(chatFiles, chatMemory?.notes);
-  const systemPrompt = buildSystemPrompt(language, memories, true, chatMemoryBlock, chatFilesBlock);
+  const systemPrompt = buildSystemPrompt(language, memories, true, stableChatAnchor, chatFilesBlock);
+  const volatileContext = buildVolatileTurnContext(messages, chatMemory, queryContext);
   const contextTurns = buildChatContextTurns(messages, {
     language,
     timeZone,
     lockLatestMessage: lockLatestUserMessage,
-    maxMessages: MAX_CHAT_HISTORY_MESSAGES
+    maxMessages: MAX_CHAT_HISTORY_MESSAGES,
+    volatileContext,
+    cacheImmutableHistory: true
   });
 
   return {
@@ -845,7 +849,7 @@ async function generateReply(
   meta?: Record<string, unknown>;
   afterStream?: () => Promise<Record<string, unknown> | null>;
 }> {
-  const keys = rotate(getKeys(env));
+  const keys = activeChatId ? selectStickyKeyOrder(getKeys(env), activeChatId) : rotate(getKeys(env));
   const openAiTargets = getOpenAIProviderTargets(env as unknown as Record<string, unknown>);
   if (keys.length === 0 && openAiTargets.length === 0) {
     throw new HttpError(
@@ -1020,6 +1024,7 @@ async function generateReply(
         const allSearchResults: unknown[] = [...gatheredSearchResults];
         const issuedFileRefs: IssuedFileRefEvent[] = [];
         let totalThoughtsTokens = 0;
+        let totalCachedTokens = 0;
         let modelUnavailable = false;
 
         for (let round = 0; round < 5; round += 1) {
@@ -1077,9 +1082,10 @@ async function generateReply(
           const payload = (await response.json()) as unknown;
           const usageMeta =
             payload && typeof payload === 'object'
-              ? (payload as { usageMetadata?: { thoughtsTokenCount?: unknown } }).usageMetadata
+              ? (payload as { usageMetadata?: { thoughtsTokenCount?: unknown; cachedContentTokenCount?: unknown } }).usageMetadata
               : null;
           totalThoughtsTokens += Number(usageMeta?.thoughtsTokenCount) || 0;
+          totalCachedTokens += Number(usageMeta?.cachedContentTokenCount) || 0;
           const candidates = payload && typeof payload === 'object'
             ? (payload as { candidates?: unknown }).candidates
             : null;
@@ -1264,11 +1270,13 @@ async function generateReply(
             text,
             model,
             meta: {
-              workerVersion: '2026.12.13-v2',
+              workerVersion: '2026.12.13-v3',
               model,
               thinkingMode,
               thinkingConfig,
-              thoughtsTokens: totalThoughtsTokens
+              thoughtsTokens: totalThoughtsTokens,
+              cachedTokens: totalCachedTokens,
+              stickyKeyHint: fingerprintApiKey(activeKey)
             },
             afterStream: makeAfterStream(text, allSearchResults, activeKey, issuedFileRefs)
           };
@@ -1305,6 +1313,7 @@ async function generateReply(
       toolDeclarations: ALL_TOOL_DECLARATIONS,
       enableTools: true,
       thinkingMode,
+      activeChatId,
       searchConfig: {
         servers: searchServers,
         apiKey: searchApiKey,
@@ -1344,6 +1353,12 @@ async function generateReply(
       return {
         text: cleanFallback,
         model: fallback.model,
+        meta: {
+          workerVersion: '2026.12.13-v3',
+          model: fallback.model,
+          thinkingMode,
+          cachedTokens: fallback.cachedTokens ?? 0
+        },
         afterStream: makeAfterStream(cleanFallback, gatheredSearchResults)
       };
     } else if (fallback.error) {
@@ -2323,7 +2338,7 @@ async function handleTitle(request: Request, env: Env, id: string): Promise<Resp
   if (!message) throw new HttpError(400, 'message is required');
 
   const language = raw.language === 'en' ? 'en' : 'da';
-  const keys = rotate(getKeys(env));
+  const keys = activeChatId ? selectStickyKeyOrder(getKeys(env), activeChatId) : rotate(getKeys(env));
   const models = getFastModelCandidates(getModels(env), 4);
 
   const prompt = language === 'da'
@@ -2706,7 +2721,8 @@ async function routeApi(
     return json({
       status: configured ? 'online' : 'degraded',
       edge: 'Cloudflare Worker',
-      version: '2026.12.13-v2',
+      version: '2026.12.13-v3',
+      contextCaching: true,
       thinkingModes: THINKING_MODES,
       provider: providers.join(', ') || 'Google Gemini',
       providers,

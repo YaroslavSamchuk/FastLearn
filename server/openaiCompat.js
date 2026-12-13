@@ -6,6 +6,7 @@ import {
   extractSearchDigest
 } from './historyCompactor.js';
 import { FILE_TOOL_NAMES } from './fileVault.js';
+import { selectStickyKeyOrder } from './geminiFiles.js';
 import { MAX_CHAT_THINKING_TOKENS, normalizeThinkingMode } from './modelConfig.js';
 import { SEARCH_TOOL_NAMES, executeSearchBatch } from './searchRouter.js';
 
@@ -376,6 +377,7 @@ export async function runOpenAIChatCompletion({
   toolDeclarations = [],
   enableTools = true,
   thinkingMode = 'auto',
+  activeChatId = '',
   searchConfig = {},
   turnBudget,
   priorSearchResults = [],
@@ -402,7 +404,9 @@ export async function runOpenAIChatCompletion({
   const gatheredSearchResults = [...priorList];
 
   for (const target of targets) {
-    const keys = rotateList(target.keys || []);
+    const keys = activeChatId
+      ? selectStickyKeyOrder(target.keys || [], activeChatId)
+      : rotateList(target.keys || []);
     if (keys.length === 0) continue;
 
     for (const model of target.models || []) {
@@ -426,6 +430,7 @@ export async function runOpenAIChatCompletion({
           }
         }
         const allSearchResults = [...gatheredSearchResults];
+        let totalCachedTokens = 0;
         let modelUnavailable = false;
 
         try {
@@ -443,6 +448,7 @@ export async function runOpenAIChatCompletion({
               temperature: 0.72,
               max_tokens: normalizeThinkingMode(thinkingMode) === 'high' ? 8192 : 4096,
               ...getOpenAIReasoningParams(target.id, model, 'chat', thinkingMode),
+              ...(target.id === 'groq' && activeChatId ? { prompt_cache_key: activeChatId } : {}),
               ...(toolsEnabled
                 ? {
                     tools: openAITools,
@@ -482,6 +488,8 @@ export async function runOpenAIChatCompletion({
             }
 
             const data = await res.json();
+            totalCachedTokens +=
+              Number(data?.usage?.prompt_tokens_details?.cached_tokens ?? data?.usage?.prompt_cache_hit_tokens) || 0;
             const message = data?.choices?.[0]?.message;
             const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
 
@@ -634,9 +642,10 @@ export async function runOpenAIChatCompletion({
               provider: target.id,
               model,
               ms: Date.now() - started,
-              chars: text.length
+              chars: text.length,
+              cachedTokens: totalCachedTokens
             });
-            return { ok: true, text, model: resolvedModel };
+            return { ok: true, text, model: resolvedModel, cachedTokens: totalCachedTokens };
           }
 
           if (modelUnavailable) break;

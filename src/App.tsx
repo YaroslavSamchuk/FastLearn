@@ -22,6 +22,7 @@ import {
   MAX_BINARY_ATTACHMENT_TURNS,
   MAX_CHAT_HISTORY_MESSAGES,
   compactMessagesSources,
+  computeCacheAlignedWindowStart,
   mergeChatMemory
 } from '../server/historyCompactor.js';
 import { MAX_CHAT_VAULT_FILES } from '../server/fileVault.js';
@@ -899,8 +900,13 @@ const AppContent: React.FC = () => {
 
     const existingChatMessages = data.messages[chatId] ?? [];
     const activeChatMemory = data.chats.find((chat) => chat._id === chatId)?.memory;
+    const compactedThrough = activeChatMemory?.compactedThroughCount ?? 0;
     const allMessages = [...existingChatMessages, userMessage];
-    const windowStartIndex = Math.max(0, allMessages.length - MAX_CHAT_HISTORY_MESSAGES);
+    const windowStartIndex = computeCacheAlignedWindowStart(
+      allMessages.length,
+      compactedThrough,
+      MAX_CHAT_HISTORY_MESSAGES
+    );
     const rawWindow = allMessages.slice(windowStartIndex);
 
     let binaryTurnsRemaining = MAX_BINARY_ATTACHMENT_TURNS;
@@ -1063,7 +1069,6 @@ const AppContent: React.FC = () => {
     );
 
     const history: ChatTurn[] = compactMessagesSources(historyTurns);
-    const compactedThrough = activeChatMemory?.compactedThroughCount ?? 0;
     const overflowMessages =
       windowStartIndex - compactedThrough >= 2
         ? allMessages.slice(compactedThrough, windowStartIndex).slice(-24).map((msg) => ({

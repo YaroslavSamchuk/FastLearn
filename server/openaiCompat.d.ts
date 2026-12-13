@@ -53,6 +53,7 @@ export function runOpenAIChatCompletion(options: {
   toolDeclarations?: Array<{ name: string; description?: string; parameters?: Record<string, unknown> }>;
   enableTools?: boolean;
   thinkingMode?: 'auto' | 'minimal' | 'medium' | 'high' | string;
+  activeChatId?: string;
   searchConfig?: {
     servers?: string[];
     apiKey?: string;
@@ -78,7 +79,7 @@ export function runOpenAIChatCompletion(options: {
     count?: number;
   }) => void;
   onLog?: (event: string, data: Record<string, unknown>) => void;
-}): Promise<{ ok: true; text: string; model: string } | { ok: false; error: string }>;
+}): Promise<{ ok: true; text: string; model: string; cachedTokens?: number } | { ok: false; error: string }>;
 
 export function runOpenAITextCompletion(options: {
   targets: OpenAIProviderTarget[];
