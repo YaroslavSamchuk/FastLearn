@@ -121,7 +121,7 @@ export const ChatStream: React.FC<ChatStreamProps> = ({
                 Почніть писати, і ШІ вас підтримає
               </p>
               <p className="mt-1 text-[12px] text-[#736d65] dark:text-[#8a847c] sm:text-[13px]">
-                {language === 'da' ? 'Dansk · діалог і виправлення' : 'English · діалог і виправлення'}
+                {language === 'da' ? 'Dansk' : 'English'}
               </p>
             </div>
           ) : (

@@ -1,6 +1,6 @@
 // language: TypeScript (React), file: src/components/ChatInput.tsx, target: Web / Mobile Browser
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, Plus, Square, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUp, ChevronDown, Plus, Square, Upload, X } from 'lucide-react';
 import { Language, ThinkingMode } from '../types.ts';
 import { haptic } from '../utils/haptics.ts';
 import { MAX_ATTACHMENTS, formatAttachmentSize } from '../utils/attachments.ts';
@@ -26,6 +26,32 @@ function getFileKey(file: File): string {
   return `${file.name}:${file.size}:${file.lastModified}`;
 }
 
+function hasTransferFiles(dataTransfer: DataTransfer | null): boolean {
+  if (!dataTransfer) return false;
+  if (Array.from(dataTransfer.types ?? []).includes('Files')) return true;
+  return (dataTransfer.files?.length ?? 0) > 0;
+}
+
+function normalizePastedFile(file: File, index: number): File {
+  const rawName = (file.name || '').trim();
+  if (rawName && rawName !== 'image.png' && rawName !== 'blob') {
+    return file;
+  }
+  const ext = (file.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'png';
+  const now = new Date();
+  const stamp = [
+    String(now.getHours()).padStart(2, '0'),
+    String(now.getMinutes()).padStart(2, '0'),
+    String(now.getSeconds()).padStart(2, '0')
+  ].join('');
+  const prefix = file.type.startsWith('image/') ? 'screenshot' : 'pasted';
+  const suffix = index > 0 ? `_${index + 1}` : '';
+  return new File([file], `${prefix}_${stamp}${suffix}.${ext}`, {
+    type: file.type || 'application/octet-stream',
+    lastModified: Date.now() + index
+  });
+}
+
 export const ChatInput: React.FC<ChatInputProps> = ({
   onSend,
   onAbort,
@@ -43,14 +69,44 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const [text, setText] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
   const [isThinkingModalOpen, setIsThinkingModalOpen] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
   const activeThinkingOption =
     THINKING_MODE_OPTIONS.find((option) => option.id === thinkingMode) ?? THINKING_MODE_OPTIONS[0];
 
   const isSending = Boolean(disabled);
   const isLimitReached = remainingMessages <= 0;
   const isInputBlocked = isSending || isLimitReached;
+
+  const appendFiles = useCallback(
+    (picked: File[]) => {
+      if (picked.length === 0 || isInputBlocked) return;
+      haptic.tap();
+      setAttachedFiles((previous) => {
+        const seen = new Set(previous.map(getFileKey));
+        const next = [...previous];
+        let hitCap = false;
+        for (const file of picked) {
+          if (next.length >= MAX_ATTACHMENTS) {
+            hitCap = true;
+            break;
+          }
+          const key = getFileKey(file);
+          if (!seen.has(key)) {
+            seen.add(key);
+            next.push(file);
+          }
+        }
+        if (hitCap) {
+          onShowToast?.(`Максимум ${MAX_ATTACHMENTS} файли за одне повідомлення`, 'info');
+        }
+        return next;
+      });
+    },
+    [isInputBlocked, onShowToast]
+  );
 
   const handlePickFiles = () => {
     if (isInputBlocked) return;
@@ -61,28 +117,154 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(event.target.files ?? []);
     event.target.value = '';
-    if (picked.length === 0) return;
-
-    haptic.tap();
-    const seen = new Set(attachedFiles.map(getFileKey));
-    const next = [...attachedFiles];
-    let hitCap = false;
-    for (const file of picked) {
-      if (next.length >= MAX_ATTACHMENTS) {
-        hitCap = true;
-        break;
-      }
-      const key = getFileKey(file);
-      if (!seen.has(key)) {
-        seen.add(key);
-        next.push(file);
-      }
-    }
-    if (hitCap) {
-      onShowToast?.(`Максимум ${MAX_ATTACHMENTS} файли за одне повідомлення`, 'info');
-    }
-    setAttachedFiles(next);
+    appendFiles(picked);
   };
+
+  useEffect(() => {
+    if (!isLoggedIn) {
+      dragDepthRef.current = 0;
+      setIsDraggingFiles(false);
+      return;
+    }
+
+    const resetDrag = () => {
+      dragDepthRef.current = 0;
+      setIsDraggingFiles(false);
+    };
+
+    const handleDragEnter = (event: DragEvent) => {
+      if (isInputBlocked || !hasTransferFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      dragDepthRef.current += 1;
+      setIsDraggingFiles(true);
+    };
+
+    const handleDragOver = (event: DragEvent) => {
+      if (isInputBlocked || !hasTransferFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = 'copy';
+      }
+    };
+
+    const handleDragLeave = (event: DragEvent) => {
+      if (!hasTransferFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      const leftWindow =
+        event.relatedTarget === null &&
+        (event.clientX <= 0 ||
+          event.clientY <= 0 ||
+          event.clientX >= window.innerWidth ||
+          event.clientY >= window.innerHeight);
+      if (leftWindow) {
+        resetDrag();
+        return;
+      }
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) {
+        setIsDraggingFiles(false);
+      }
+    };
+
+    const handleDrop = (event: DragEvent) => {
+      if (!hasTransferFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      resetDrag();
+      if (isInputBlocked) return;
+
+      const items = Array.from(event.dataTransfer?.items ?? []);
+      const droppedFiles: File[] = [];
+      let skippedDirectory = false;
+
+      if (items.length > 0) {
+        for (const item of items) {
+          if (item.kind !== 'file') continue;
+          const entry =
+            typeof (item as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null }).webkitGetAsEntry === 'function'
+              ? (item as DataTransferItem & { webkitGetAsEntry: () => { isDirectory?: boolean } | null }).webkitGetAsEntry()
+              : null;
+          if (entry?.isDirectory) {
+            skippedDirectory = true;
+            continue;
+          }
+          const file = item.getAsFile();
+          if (file) droppedFiles.push(file);
+        }
+      } else {
+        droppedFiles.push(...Array.from(event.dataTransfer?.files ?? []));
+      }
+
+      if (skippedDirectory && droppedFiles.length === 0) {
+        onShowToast?.('Перетягуйте файли, а не папки', 'warning');
+        return;
+      }
+
+      if (droppedFiles.length > 0) {
+        appendFiles(droppedFiles);
+        textareaRef.current?.focus();
+      }
+    };
+
+    const handlePaste = (event: ClipboardEvent) => {
+      if (isInputBlocked) return;
+      const target = event.target as HTMLElement | null;
+      if (target && target !== textareaRef.current) {
+        const insideOtherInput = target.closest('input, textarea, [contenteditable="true"], [role="dialog"]');
+        if (insideOtherInput) return;
+      }
+
+      const clipboard = event.clipboardData;
+      if (!clipboard) return;
+
+      const pastedFiles: File[] = [];
+      const seenKeys = new Set<string>();
+      for (const item of Array.from(clipboard.items ?? [])) {
+        if (item.kind !== 'file') continue;
+        const raw = item.getAsFile();
+        if (!raw) continue;
+        const normalized = normalizePastedFile(raw, pastedFiles.length);
+        const key = getFileKey(normalized);
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          pastedFiles.push(normalized);
+        }
+      }
+
+      if (pastedFiles.length === 0 && clipboard.files && clipboard.files.length > 0) {
+        Array.from(clipboard.files).forEach((raw, idx) => {
+          const normalized = normalizePastedFile(raw, idx);
+          const key = getFileKey(normalized);
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            pastedFiles.push(normalized);
+          }
+        });
+      }
+
+      if (pastedFiles.length === 0) return;
+      const hasPlainText = Boolean(clipboard.getData('text/plain'));
+      if (!hasPlainText) {
+        event.preventDefault();
+      }
+      appendFiles(pastedFiles);
+    };
+
+    window.addEventListener('dragenter', handleDragEnter);
+    window.addEventListener('dragover', handleDragOver);
+    window.addEventListener('dragleave', handleDragLeave);
+    window.addEventListener('drop', handleDrop);
+    window.addEventListener('paste', handlePaste);
+    window.addEventListener('blur', resetDrag);
+
+    return () => {
+      window.removeEventListener('dragenter', handleDragEnter);
+      window.removeEventListener('dragover', handleDragOver);
+      window.removeEventListener('dragleave', handleDragLeave);
+      window.removeEventListener('drop', handleDrop);
+      window.removeEventListener('paste', handlePaste);
+      window.removeEventListener('blur', resetDrag);
+    };
+  }, [appendFiles, isInputBlocked, isLoggedIn, onShowToast]);
 
   const handleRemoveFile = (target: File) => {
     haptic.tap();
@@ -224,9 +406,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           className={`flex flex-col rounded-xl border bg-white p-1.5 transition-colors duration-150 ease-unslop dark:bg-[#1c1a18] sm:p-2 ${
             attachedFiles.length > 0 ? 'gap-1.5 sm:gap-2' : ''
           } ${
-            isLimitReached
-              ? 'border-[#dc2626]/45 dark:border-[#e5484d]/45'
-              : 'border-black/[0.1] focus-within:border-black/30 dark:border-white/[0.1] dark:focus-within:border-white/30'
+            isDraggingFiles
+              ? 'border-amber-500 ring-2 ring-amber-500/20'
+              : isLimitReached
+                ? 'border-[#dc2626]/45 dark:border-[#e5484d]/45'
+                : 'border-black/[0.1] focus-within:border-black/30 dark:border-white/[0.1] dark:focus-within:border-white/30'
           }`}
         >
           {attachedFiles.length > 0 && (
@@ -348,6 +532,25 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         onSelect={(mode) => onChangeThinkingMode?.(mode)}
         onClose={() => setIsThinkingModalOpen(false)}
       />
+
+      {isDraggingFiles && (
+        <div
+          className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-[#f6f5f1]/85 p-4 backdrop-blur-[2px] dark:bg-[#121110]/85"
+          aria-live="polite"
+        >
+          <div className="flex w-full max-w-sm flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-amber-500/80 bg-white px-6 py-8 text-center shadow-[0_8px_24px_rgba(0,0,0,0.08)] dark:bg-[#1c1a18] dark:shadow-none">
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400">
+              <Upload className="h-5 w-5" strokeWidth={1.75} />
+            </span>
+            <p className="text-[15px] font-medium text-[#1c1917] dark:text-[#efede8]">
+              Відпустіть файл, щоб прикріпити
+            </p>
+            <p className="text-[12px] text-[#736d65] dark:text-[#8a847c]">
+              До {MAX_ATTACHMENTS} файлів · фото, PDF, текст, код, аудіо
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
