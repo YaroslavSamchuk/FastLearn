@@ -494,12 +494,10 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     };
   }, [selection.id]);
 
-  const copyableText = [data?.translation?.trim(), data?.ipa?.trim()].filter(Boolean).join('\n') || selection.text;
-
   const handleCopy = async () => {
     haptic.tap();
     try {
-      await navigator.clipboard.writeText(copyableText);
+      await navigator.clipboard.writeText(selection.text);
       setCopied(true);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
@@ -510,7 +508,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
       }, 1800);
       onShowToast?.('Скопійовано', 'success');
     } catch (error) {
-      log.error('clipboard', 'Could not copy selection details', {
+      log.error('clipboard', 'Could not copy selected text', {
         error: error instanceof Error ? error.message : String(error)
       });
       onShowToast?.('Браузер не дав скопіювати текст', 'warning');
@@ -605,8 +603,8 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
                 type="button"
                 onClick={handleCopy}
                 className={subtleIconButton}
-                title="Копіювати переклад і транскрипцію"
-                aria-label="Копіювати переклад і транскрипцію"
+                title="Копіювати виділений текст"
+                aria-label="Копіювати виділений текст"
               >
                 {copied ? (
                   <Check className="h-4 w-4 text-[#16a34a] dark:text-[#4cc38a]" strokeWidth={1.5} />
