@@ -170,7 +170,7 @@ export const SelectableText: React.FC<SelectableTextProps> = ({
               onPointerDown={(e) => handlePointerDown(e, token.index)}
               className={`inline cursor-pointer rounded-[3px] transition-colors duration-150 ease-unslop ${
                 isSelected
-                  ? '-mx-[2px] bg-amber-300/90 px-[2px] font-medium text-[#1c1917] dark:bg-amber-400 dark:text-[#161513]'
+                  ? 'bg-amber-300/90 text-[#1c1917] shadow-[0_0_0_2px_rgba(252,211,77,0.9)] dark:bg-amber-400 dark:text-[#161513] dark:shadow-[0_0_0_2px_#fbbf24]'
                   : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09]'
               } ${token.isBold || token.isItalic ? 'font-medium' : ''}`}
             >
