@@ -15,6 +15,10 @@ import {
 import { sanitizeChatMemory, sanitizeMessageSources } from '../../server/historyCompactor.js';
 import { normalizeAssistantText } from '../utils/textTokens.ts';
 import { log } from './logger';
+import {
+  RetryableTtsError,
+  runWithTransientTtsRetry
+} from './speechRetry.ts';
 import type { AssistantStatusEvent, WaitingPhase } from './waitingStatus.ts';
 
 const API_SCOPE = 'api';
@@ -709,26 +713,39 @@ export async function fetchSpeechAudio(
   signal?: AbortSignal,
   voice?: string
 ): Promise<Blob> {
-  const scoped = createScopedAbort(signal, 20_000);
+  const scoped = createScopedAbort(signal, 24_000);
   try {
-    const response = await fetch(ttsUrl(text, language, speed, voice), {
-      credentials: 'same-origin',
-      signal: scoped.signal
-    });
-    const contentType = response.headers.get('content-type') ?? '';
-    if (!response.ok || !contentType.includes('audio')) {
-      throw new ApiError(
-        `TTS returned HTTP ${response.status} (${contentType || 'no content type'})`,
-        response.status
-      );
-    }
+    return await runWithTransientTtsRetry(
+      async () => {
+        const response = await fetch(ttsUrl(text, language, speed, voice), {
+          credentials: 'same-origin',
+          signal: scoped.signal
+        });
+        const contentType = response.headers.get('content-type') ?? '';
+        if (!response.ok) {
+          throw new ApiError(
+            `TTS returned HTTP ${response.status} (${contentType || 'no content type'})`,
+            response.status
+          );
+        }
+        if (!contentType.includes('audio')) {
+          throw new RetryableTtsError(
+            `TTS returned HTTP ${response.status} (${contentType || 'no content type'})`,
+            response.status
+          );
+        }
 
-    const audio = await response.blob();
-    if (audio.size === 0) throw new ApiError('TTS returned an empty audio file', response.status);
-    if (response.headers.get('x-fastlearn-tts-source')?.startsWith('bing-http')) {
-      transientSpeechBlobs.add(audio);
-    }
-    return audio;
+        const audio = await response.blob();
+        if (audio.size === 0) {
+          throw new RetryableTtsError('TTS returned an empty audio file', response.status);
+        }
+        if (response.headers.get('x-fastlearn-tts-source')?.startsWith('bing-http')) {
+          transientSpeechBlobs.add(audio);
+        }
+        return audio;
+      },
+      { signal: scoped.signal }
+    );
   } finally {
     scoped.cleanup();
   }

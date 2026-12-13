@@ -52,10 +52,10 @@ function isChristelVoice(voice: string): boolean {
 
 async function openEdgeWebSocket(
   endpoint: EdgeEndpoint,
-  timeoutMs = 2_200
+  timeoutMs = endpoint === 'bing' ? 3_000 : 2_200,
+  maxAttempts = endpoint === 'bing' ? 3 : 2
 ): Promise<{ socket: WebSocket; agentId: string }> {
   const triedAgents = new Set<string>();
-  const maxAttempts = 2;
   let lastError: unknown;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -128,7 +128,7 @@ async function synthesizeViaWebSocket(
   mode: 'concurrent' | 'sequential',
   onSpeedReady?: (speed: number, audio: Uint8Array) => void | Promise<void>
 ): Promise<Map<number, Uint8Array>> {
-  const { socket, agentId } = await openEdgeWebSocket(endpoint, 2_200);
+  const { socket, agentId } = await openEdgeWebSocket(endpoint);
   const pending = new Map<string, PendingTurn>();
   const completed = new Map<number, Uint8Array>();
 
