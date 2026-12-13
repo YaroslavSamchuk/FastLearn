@@ -5,7 +5,8 @@ import {
   compactEarlierRoundToolResult,
   extractSearchDigest
 } from './historyCompactor.js';
-import { MAX_CHAT_THINKING_TOKENS } from './modelConfig.js';
+import { FILE_TOOL_NAMES } from './fileVault.js';
+import { MAX_CHAT_THINKING_TOKENS, normalizeThinkingMode } from './modelConfig.js';
 import { SEARCH_TOOL_NAMES, executeSearchBatch } from './searchRouter.js';
 
 export const DEFAULT_GROQ_MODELS = [
@@ -53,21 +54,29 @@ export const DEFAULT_CLOUDFLARE_AI_MODELS = [
   '@cf/openai/gpt-oss-120b'
 ];
 
-export function getOpenAIReasoningParams(providerId, model, mode = 'chat') {
+export function getOpenAIReasoningParams(providerId, model, mode = 'chat', thinkingMode = 'auto') {
   const normalizedProvider = String(providerId || '').toLowerCase();
   const normalizedModel = String(model || '').toLowerCase();
+  const level = normalizeThinkingMode(thinkingMode);
 
   if (normalizedProvider === 'openrouter') {
-    return mode === 'fast'
-      ? { reasoning: { max_tokens: 0, exclude: true } }
-      : { reasoning: { max_tokens: MAX_CHAT_THINKING_TOKENS, exclude: true } };
+    if (mode === 'fast' || level === 'minimal') {
+      return { reasoning: { max_tokens: 0, exclude: true } };
+    }
+    return {
+      reasoning: {
+        max_tokens: level === 'high' ? 8192 : MAX_CHAT_THINKING_TOKENS,
+        exclude: true
+      }
+    };
   }
 
   if (
     (normalizedProvider === 'groq' || normalizedProvider === 'cerebras') &&
     (normalizedModel.includes('gpt-oss') || normalizedModel.includes('qwen3'))
   ) {
-    return { reasoning_effort: mode === 'fast' ? 'low' : 'medium' };
+    if (mode === 'fast' || level === 'minimal') return { reasoning_effort: 'low' };
+    return { reasoning_effort: level === 'high' ? 'high' : 'medium' };
   }
 
   return {};
@@ -366,6 +375,7 @@ export async function runOpenAIChatCompletion({
   contextTurns,
   toolDeclarations = [],
   enableTools = true,
+  thinkingMode = 'auto',
   searchConfig = {},
   turnBudget,
   priorSearchResults = [],
@@ -374,6 +384,7 @@ export async function runOpenAIChatCompletion({
   signal,
   fetchImpl = fetch,
   onMemoryTool,
+  onFileTool,
   onSearch,
   onSources,
   onStatus,
@@ -431,7 +442,7 @@ export async function runOpenAIChatCompletion({
               messages: activeMessages,
               temperature: 0.72,
               max_tokens: 4096,
-              ...getOpenAIReasoningParams(target.id, model, 'chat'),
+              ...getOpenAIReasoningParams(target.id, model, 'chat', thinkingMode),
               ...(toolsEnabled
                 ? {
                     tools: openAITools,
@@ -477,7 +488,9 @@ export async function runOpenAIChatCompletion({
             if (allowToolsThisRound && toolCalls.length > 0) {
               const resultsByIndex = new Array(toolCalls.length);
               const searchEntries = [];
+              const fileEntries = [];
               const memoryEntries = [];
+              const recalledImageParts = [];
 
               for (let i = 0; i < toolCalls.length; i += 1) {
                 const call = toolCalls[i];
@@ -489,6 +502,8 @@ export async function runOpenAIChatCompletion({
                 const args = safeParseToolArguments(call.function.arguments);
                 if (SEARCH_TOOL_NAMES.has(fnName)) {
                   searchEntries.push({ index: i, call: { name: fnName, args } });
+                } else if (FILE_TOOL_NAMES.has(fnName)) {
+                  fileEntries.push({ index: i, name: fnName, args });
                 } else {
                   memoryEntries.push({ index: i, name: fnName, args });
                 }
@@ -526,6 +541,31 @@ export async function runOpenAIChatCompletion({
                 gatheredSearchResults.push(...batchResults);
               }
 
+              for (const entry of fileEntries) {
+                try {
+                  const outcome = onFileTool
+                    ? await onFileTool(entry.name, entry.args)
+                    : { result: { ok: false, error: 'File vault tool unavailable' } };
+                  resultsByIndex[entry.index] = outcome?.result ?? { ok: false };
+                  if (Array.isArray(outcome?.recalledMediaParts)) {
+                    for (const part of outcome.recalledMediaParts) {
+                      const mime = part?.inlineData?.mimeType || '';
+                      const b64 = part?.inlineData?.data || '';
+                      if (mime.startsWith('image/') && b64) {
+                        recalledImageParts.push({
+                          type: 'image_url',
+                          image_url: { url: `data:${mime};base64,${b64}` }
+                        });
+                      }
+                    }
+                  }
+                } catch (err) {
+                  resultsByIndex[entry.index] = {
+                    error: err instanceof Error ? err.message : String(err)
+                  };
+                }
+              }
+
               for (const entry of memoryEntries) {
                 try {
                   resultsByIndex[entry.index] = onMemoryTool
@@ -544,6 +584,8 @@ export async function runOpenAIChatCompletion({
                   tools: searchEntries.map((entry) => entry.call.name),
                   count: searchEntries.length
                 });
+              } else if (fileEntries.length > 0) {
+                onStatus?.({ phase: 'analyzing', tools: fileEntries.map((e) => e.name), count: fileEntries.length });
               } else if (memoryEntries.length > 0) {
                 onStatus?.({ phase: 'memory' });
               }
@@ -554,15 +596,28 @@ export async function runOpenAIChatCompletion({
                 content: JSON.stringify({ result: resultsByIndex[idx] ?? { ok: true } })
               }));
 
-              activeMessages = compactEarlierOpenAIToolMessages([
+              const nextMessages = [
                 ...activeMessages,
                 {
                   role: 'assistant',
                   content: typeof message?.content === 'string' ? message.content : '',
                   tool_calls: toolCalls
                 },
-                ...toolMessages
-              ]);
+                ...toolMessages,
+                ...(recalledImageParts.length > 0
+                  ? [
+                      {
+                        role: 'user',
+                        content: [
+                          { type: 'text', text: '[Recalled original attached image — inspect accurately:]' },
+                          ...recalledImageParts
+                        ]
+                      }
+                    ]
+                  : [])
+              ];
+
+              activeMessages = compactEarlierOpenAIToolMessages(nextMessages);
               continue;
             }
 

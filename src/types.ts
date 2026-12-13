@@ -1,4 +1,5 @@
 export type Language = 'da' | 'en';
+export type ThinkingMode = 'auto' | 'minimal' | 'medium' | 'high';
 export type VoiceMap = Record<Language, string>;
 export type PlaybackSpeedsTuple = [number, number, number];
 export type PlaybackSpeedMap = Record<Language, PlaybackSpeedsTuple>;
@@ -24,6 +25,22 @@ export interface User {
   currentLanguage: Language;
 }
 
+export interface ChatMemoryNote {
+  id: string;
+  kind: 'file' | 'page' | 'fact';
+  title: string;
+  summary: string;
+  url?: string;
+  createdAt: string;
+  pinned?: boolean;
+}
+
+export interface ChatContextMemory {
+  rollingSummary?: string;
+  compactedThroughCount?: number;
+  notes: ChatMemoryNote[];
+}
+
 export interface Chat {
   _id: string;
   userId: string;
@@ -31,6 +48,7 @@ export interface Chat {
   title: string;
   createdAt: string;
   updatedAt: string;
+  memory?: ChatContextMemory;
 }
 
 export interface CompactSource {
@@ -49,12 +67,40 @@ export interface ChatAttachmentMeta {
   textExcerpt?: string;
 }
 
+export interface GeminiRefRecord {
+  uri: string;
+  mimeType: string;
+  expiresAt?: string;
+}
+
+export interface IssuedFileRefEvent {
+  attachmentId: string;
+  keyHint: string;
+  uri: string;
+  mimeType: string;
+  expiresAt: string;
+}
+
 export interface ChatAttachmentPayload {
   name: string;
   mimeType: string;
   size: number;
   dataBase64?: string;
   textContent?: string;
+  geminiRefs?: Record<string, GeminiRefRecord>;
+}
+
+export interface ChatFileVaultPayload {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  createdAt?: string;
+  summary?: string;
+  inActiveWindow?: boolean;
+  textContent?: string;
+  dataBase64?: string;
+  geminiRefs?: Record<string, GeminiRefRecord>;
 }
 
 export interface Message {

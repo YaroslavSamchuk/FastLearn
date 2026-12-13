@@ -2,16 +2,16 @@
 import { ChatAttachmentMeta, ChatAttachmentPayload } from '../types.ts';
 import {
   MAX_ATTACHMENTS_PER_MESSAGE,
-  MAX_ATTACHMENT_TEXT_CHARS,
   isSupportedBinaryAttachmentMime
 } from '../../server/historyCompactor.js';
+import { MAX_VERBATIM_FILE_TEXT_CHARS } from '../../server/fileVault.js';
 
 export const MAX_ATTACHMENTS = MAX_ATTACHMENTS_PER_MESSAGE;
 const MAX_RAW_IMAGE_BYTES = 16 * 1024 * 1024;
-const MAX_RAW_BINARY_BYTES = 3 * 1024 * 1024;
+const MAX_RAW_BINARY_BYTES = 8 * 1024 * 1024;
 const MAX_RAW_TEXT_BYTES = 2 * 1024 * 1024;
-const DIRECT_IMAGE_MAX_BYTES = 450 * 1024;
-const MAX_IMAGE_EDGE_PX = 1600;
+const DIRECT_IMAGE_MAX_BYTES = 2_500_000;
+const MAX_IMAGE_EDGE_PX = 3072;
 const THUMB_EDGE_PX = 360;
 
 const TEXT_EXTENSIONS = new Set([
@@ -223,27 +223,27 @@ export async function prepareAttachmentsForSend(
           continue;
         }
         const rawText = await file.text();
-        const truncated =
-          rawText.length > MAX_ATTACHMENT_TEXT_CHARS
-            ? `${rawText.slice(0, MAX_ATTACHMENT_TEXT_CHARS - 24)}\n[... обрізано ...]`
-            : rawText;
-        if (!truncated.trim()) {
+        if (!rawText.trim()) {
           rejected.push(`${file.name} (порожній)`);
           continue;
         }
+        const storedText =
+          rawText.length > MAX_VERBATIM_FILE_TEXT_CHARS
+            ? rawText.slice(0, MAX_VERBATIM_FILE_TEXT_CHARS)
+            : rawText;
         items.push({
           meta: {
             id,
             name: file.name,
             mimeType,
             size: file.size,
-            textExcerpt: truncated.trim().slice(0, 200)
+            textExcerpt: storedText.trim().slice(0, 200)
           },
           payload: {
             name: file.name,
             mimeType,
             size: file.size,
-            textContent: truncated
+            textContent: storedText
           }
         });
         continue;
@@ -251,7 +251,7 @@ export async function prepareAttachmentsForSend(
 
       if (isSupportedBinaryAttachmentMime(mimeType)) {
         if (file.size > MAX_RAW_BINARY_BYTES) {
-          rejected.push(`${file.name} (> 3 МБ)`);
+          rejected.push(`${file.name} (> 8 МБ)`);
           continue;
         }
         const dataBase64 = await readFileBase64(file);

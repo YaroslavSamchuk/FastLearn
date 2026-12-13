@@ -15,6 +15,7 @@ import {
   compactMessagesSources,
   sanitizeAttachmentMeta,
   sanitizeAttachmentPayloads,
+  sanitizeChatMemory,
   sanitizeCreatedAt,
   sanitizeMessageSources,
   sanitizeTimeZone
@@ -25,7 +26,8 @@ import {
   DEFAULT_GEMINI_MODELS,
   MAX_FACTS_PER_SCOPE,
   getQuotaUsedInWindow,
-  normalizeServerQuota
+  normalizeServerQuota,
+  normalizeThinkingMode
 } from './modelConfig.js';
 import {
   cacheSpeechResult,
@@ -53,7 +55,7 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3001;
 const MAX_MESSAGES = MAX_CHAT_HISTORY_MESSAGES;
 const MAX_MESSAGE_CHARS = 6_000;
-const MAX_TOTAL_CHARS = 42_000;
+const MAX_TOTAL_CHARS = 120_000;
 const MAX_TTS_CHARS = 1_200;
 
 app.use(cors());
@@ -210,6 +212,20 @@ function parseMessages(value) {
   }
 
   return compactMessagesSources(recent);
+}
+
+function parseOverflowMessages(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .slice(-24)
+    .flatMap((item) => {
+      if (!item || typeof item !== 'object') return [];
+      const role = item.role === 'assistant' ? 'assistant' : item.role === 'user' ? 'user' : null;
+      const content = cleanString(item.content, 800);
+      const attachments = role === 'user' ? sanitizeAttachmentMeta(item.attachments) : [];
+      if (!role || (!content && attachments.length === 0)) return [];
+      return [{ role, content, ...(attachments.length > 0 ? { attachments } : {}) }];
+    });
 }
 
 function parseMemories(value) {
@@ -431,12 +447,15 @@ app.put('/api/workspace', requireAuth, async (req, res, next) => {
       'chats',
       'messages',
       'memories',
-      'activeChatId'
+      'activeChatId',
+      'thinkingMode'
     ];
     const update = {};
     for (const key of allowed) {
       if (Object.prototype.hasOwnProperty.call(req.body || {}, key)) {
-        if (key === 'playbackSpeeds') {
+        if (key === 'thinkingMode') {
+          update[key] = normalizeThinkingMode(req.body[key]);
+        } else if (key === 'playbackSpeeds') {
           update[key] = normalizePlaybackSpeeds(req.body[key]);
         } else if (key === 'messages' && req.body[key] && typeof req.body[key] === 'object' && !Array.isArray(req.body[key])) {
           const compacted = {};
@@ -462,6 +481,18 @@ app.put('/api/workspace', requireAuth, async (req, res, next) => {
             );
           }
           update[key] = compacted;
+        } else if (key === 'chats' && Array.isArray(req.body[key])) {
+          update[key] = req.body[key].slice(0, 60).map((chat) => {
+            if (!chat || typeof chat !== 'object') return chat;
+            const memory = sanitizeChatMemory(chat.memory);
+            const hasMemory = Boolean(memory.rollingSummary || memory.notes.length > 0 || memory.compactedThroughCount);
+            if (!hasMemory) {
+              const copy = { ...chat };
+              delete copy.memory;
+              return copy;
+            }
+            return { ...chat, memory };
+          });
         } else {
           update[key] = req.body[key];
         }
@@ -523,8 +554,14 @@ app.post('/api/chat', requireAuth, async (req, res) => {
 
   const language = req.body?.language === 'en' ? 'en' : 'da';
   const timeZone = sanitizeTimeZone(req.body?.timeZone);
+  const chatMemory = sanitizeChatMemory(req.body?.chatMemory);
+  const overflowMessages = parseOverflowMessages(req.body?.overflowMessages);
+  const chatFiles = Array.isArray(req.body?.chatFiles) ? req.body.chatFiles : [];
+  const activeChatId = typeof req.body?.activeChatId === 'string' ? req.body.activeChatId.trim().slice(0, 80) : '';
+  const thinkingMode = normalizeThinkingMode(req.body?.thinkingMode);
 
   const workspace = await ensureWorkspace(req.user.googleSub);
+  const pastChats = Array.isArray(workspace.chats) ? workspace.chats : [];
   const quota = normalizeServerQuota(workspace.quota);
   if (quota.remaining <= 0) {
     res.status(429).json({ error: 'Добовий ліміт повідомлень вичерпано' });
@@ -558,6 +595,12 @@ app.post('/api/chat', requireAuth, async (req, res) => {
       language,
       timeZone,
       userMemories: memories,
+      chatMemory,
+      overflowMessages,
+      chatFiles,
+      pastChats,
+      activeChatId,
+      thinkingMode,
       usedInWindow,
       enableTools: true,
       onToken: (token) => send({ token }),
@@ -566,6 +609,10 @@ app.post('/api/chat', requireAuth, async (req, res) => {
         if (Array.isArray(sources) && sources.length > 0) send({ sources });
       },
       onStatus: (status) => send({ status }),
+      onChatMemory: (event) => send({ chatMemory: event }),
+      onFileRefs: (refs) => {
+        if (Array.isArray(refs) && refs.length > 0) send({ fileRefs: refs });
+      },
       onToolCall: async (name, args) => {
         const latestWorkspace = await ensureWorkspace(req.user.googleSub);
         const result = applyMemoryTool(parseMemories(latestWorkspace.memories), name, args);
@@ -844,6 +891,8 @@ app.post('/api/title', requireAuth, async (req, res) => {
 
   const language = req.body?.language === 'en' ? 'en' : 'da';
   const timeZone = sanitizeTimeZone(req.body?.timeZone);
+  const chatMemory = sanitizeChatMemory(req.body?.chatMemory);
+  const overflowMessages = parseOverflowMessages(req.body?.overflowMessages);
 
   try {
     const title = await generateChatTitle({ message, language });

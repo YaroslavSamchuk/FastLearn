@@ -1,7 +1,18 @@
 // language: TypeScript, file: src/lib/api.ts, target: Web
 
-import { ChatTurn, CompactSource, Language, MemoryToolEvent, UserMemories } from '../types.ts';
-import { sanitizeMessageSources } from '../../server/historyCompactor.js';
+import {
+  ChatAttachmentMeta,
+  ChatContextMemory,
+  ChatFileVaultPayload,
+  ChatTurn,
+  CompactSource,
+  IssuedFileRefEvent,
+  Language,
+  MemoryToolEvent,
+  ThinkingMode,
+  UserMemories
+} from '../types.ts';
+import { sanitizeChatMemory, sanitizeMessageSources } from '../../server/historyCompactor.js';
 import { normalizeAssistantText } from '../utils/textTokens.ts';
 import { log } from './logger';
 import type { AssistantStatusEvent, WaitingPhase } from './waitingStatus.ts';
@@ -68,11 +79,22 @@ interface StreamChatOptions {
   messages: ChatTurn[];
   language: Language;
   memories: UserMemories;
+  chatMemory?: ChatContextMemory;
+  overflowMessages?: Array<{
+    role: 'user' | 'assistant';
+    content: string;
+    attachments?: ChatAttachmentMeta[];
+  }>;
+  chatFiles?: ChatFileVaultPayload[];
+  activeChatId?: string;
+  thinkingMode?: ThinkingMode;
   signal?: AbortSignal;
   onText: (text: string) => void;
   onMemory?: (event: MemoryToolEvent) => void;
   onSearch?: (tools: string[]) => void;
   onStatus?: (status: AssistantStatusEvent) => void;
+  onChatMemory?: (event: ChatContextMemory) => void;
+  onFileRefs?: (refs: IssuedFileRefEvent[]) => void;
 }
 
 interface StreamChatResult {
@@ -80,6 +102,8 @@ interface StreamChatResult {
   model?: string;
   status: number;
   sources?: CompactSource[];
+  chatMemory?: ChatContextMemory;
+  fileRefs?: IssuedFileRefEvent[];
 }
 
 export interface TranscribeResult {
@@ -135,6 +159,8 @@ function parseSseEvent(
   search?: string[];
   sources?: CompactSource[];
   status?: AssistantStatusEvent;
+  chatMemory?: ChatContextMemory;
+  fileRefs?: IssuedFileRefEvent[];
   done?: boolean;
 } | null {
   const dataLines = raw
@@ -155,10 +181,43 @@ function parseSseEvent(
       search?: { tools?: unknown };
       sources?: unknown;
       status?: { phase?: unknown; tools?: unknown; sources?: unknown; count?: unknown };
+      chatMemory?: unknown;
+      fileRefs?: unknown;
       message?: unknown;
     };
     if (typeof parsed.error === 'string') return { error: parsed.error };
     if (typeof parsed.token === 'string') return { token: parsed.token };
+
+    const out: {
+      chatMemory?: ChatContextMemory;
+      fileRefs?: IssuedFileRefEvent[];
+    } = {};
+
+    if (parsed.chatMemory && typeof parsed.chatMemory === 'object') {
+      const cleaned = sanitizeChatMemory(parsed.chatMemory);
+      if (cleaned.notes.length > 0 || cleaned.rollingSummary) {
+        out.chatMemory = cleaned;
+      }
+    }
+
+    if (Array.isArray(parsed.fileRefs)) {
+      const refs = parsed.fileRefs.filter(
+        (ref): ref is IssuedFileRefEvent =>
+          Boolean(
+            ref &&
+              typeof ref === 'object' &&
+              typeof (ref as IssuedFileRefEvent).attachmentId === 'string' &&
+              typeof (ref as IssuedFileRefEvent).keyHint === 'string' &&
+              typeof (ref as IssuedFileRefEvent).uri === 'string' &&
+              typeof (ref as IssuedFileRefEvent).mimeType === 'string'
+          )
+      );
+      if (refs.length > 0) out.fileRefs = refs;
+    }
+
+    if (out.chatMemory || out.fileRefs) {
+      return out;
+    }
     if (Array.isArray(parsed.sources)) {
       const cleaned = sanitizeMessageSources(parsed.sources);
       return cleaned.length > 0 ? { sources: cleaned } : null;
@@ -220,11 +279,18 @@ export async function streamChat({
   messages,
   language,
   memories,
+  chatMemory,
+  overflowMessages,
+  chatFiles,
+  activeChatId,
+  thinkingMode,
   signal,
   onText,
   onMemory,
   onSearch,
-  onStatus
+  onStatus,
+  onChatMemory,
+  onFileRefs
 }: StreamChatOptions): Promise<StreamChatResult> {
   const id = requestId();
   const startedAt = performance.now();
@@ -251,6 +317,11 @@ export async function streamChat({
         messages,
         language,
         memories,
+        ...(chatMemory ? { chatMemory } : {}),
+        ...(overflowMessages && overflowMessages.length > 0 ? { overflowMessages } : {}),
+        ...(chatFiles && chatFiles.length > 0 ? { chatFiles } : {}),
+        ...(activeChatId ? { activeChatId } : {}),
+        ...(thinkingMode ? { thinkingMode } : {}),
         ...(timeZone ? { timeZone } : {})
       }),
       signal: controller.signal
@@ -274,6 +345,8 @@ export async function streamChat({
     let buffer = '';
     let text = '';
     let latestSources: CompactSource[] | undefined;
+    let latestChatMemory: ChatContextMemory | undefined;
+    let latestFileRefs: IssuedFileRefEvent[] | undefined;
     let streamError: string | null = null;
     let done = false;
 
@@ -294,6 +367,17 @@ export async function streamChat({
       }
       if (event.memory) {
         onMemory?.(event.memory);
+        return;
+      }
+      if (event.chatMemory || event.fileRefs) {
+        if (event.chatMemory) {
+          latestChatMemory = event.chatMemory;
+          onChatMemory?.(event.chatMemory);
+        }
+        if (event.fileRefs) {
+          latestFileRefs = event.fileRefs;
+          onFileRefs?.(event.fileRefs);
+        }
         return;
       }
       if (event.search) {
@@ -342,7 +426,9 @@ export async function streamChat({
       text: normalizeAssistantText(text.trim()),
       model,
       status: response.status,
-      ...(latestSources && latestSources.length > 0 ? { sources: latestSources } : {})
+      ...(latestSources && latestSources.length > 0 ? { sources: latestSources } : {}),
+      ...(latestChatMemory ? { chatMemory: latestChatMemory } : {}),
+      ...(latestFileRefs && latestFileRefs.length > 0 ? { fileRefs: latestFileRefs } : {})
     };
   } catch (error) {
     const duration = Math.round(performance.now() - startedAt);

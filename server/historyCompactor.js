@@ -3,17 +3,21 @@
 import { extractSiteHost } from './searchRouter.js';
 
 export const MAX_COMPACT_SOURCES = 15;
-export const DETAILED_ASSISTANT_TURNS = 2;
-export const MAX_CHAT_HISTORY_MESSAGES = 21;
+export const DETAILED_ASSISTANT_TURNS = 3;
+export const MAX_CHAT_HISTORY_MESSAGES = 41;
 export const MAX_CONTEXT_SOURCES_RECENT = 8;
-export const MAX_CONTEXT_SOURCES_OLDER = 5;
-export const MAX_SOURCE_HISTORY_TURNS = 5;
+export const MAX_CONTEXT_SOURCES_OLDER = 4;
+export const MAX_SOURCE_HISTORY_TURNS = 6;
 export const MAX_ATTACHMENTS_PER_MESSAGE = 4;
 export const MAX_ATTACHMENT_NAME_CHARS = 140;
-export const MAX_ATTACHMENT_TEXT_CHARS = 20_000;
-export const MAX_ATTACHMENT_BASE64_CHARS = 4_500_000;
+export const MAX_ATTACHMENT_TEXT_CHARS = 45_000;
+export const MAX_ATTACHMENT_BASE64_CHARS = 12_000_000;
 export const MAX_ATTACHMENT_PREVIEW_CHARS = 65_000;
-export const MAX_BINARY_ATTACHMENT_TURNS = 2;
+export const MAX_BINARY_ATTACHMENT_TURNS = 4;
+export const MAX_CHAT_MEMORY_NOTES = 40;
+export const MAX_CHAT_PAGE_NOTES = 8;
+export const MAX_CHAT_MEMORY_SUMMARY_CHARS = 900;
+export const MAX_ROLLING_SUMMARY_CHARS = 2_400;
 
 const ALLOWED_BINARY_MIME_RE =
   /^(image\/(jpeg|png|webp|gif|bmp|heic|heif)|application\/pdf|audio\/(mpeg|mp3|wav|ogg|webm|aac|mp4|m4a|flac)|video\/(mp4|webm|quicktime))$/i;
@@ -230,8 +234,12 @@ export function buildChatContextTurns(
       for (const att of attachments) {
         if (!att || typeof att !== 'object') continue;
         if (typeof att.textContent === 'string' && att.textContent.trim()) {
+          const isTruncatedInline = att.textContent.length > MAX_ATTACHMENT_TEXT_CHARS;
+          const inlineBody = isTruncatedInline
+            ? `${att.textContent.slice(0, MAX_ATTACHMENT_TEXT_CHARS)}\n[... inline view ends at ${MAX_ATTACHMENT_TEXT_CHARS}/${att.textContent.length} chars; full unmodified original is stored in Chat File Vault — call search_file_chunks or read_file_lines on "${att.name || 'file'}" for exact remaining lines]`
+            : att.textContent;
           extraParts.push({
-            text: `[Attached file: ${att.name || 'file'} (${att.mimeType || 'text/plain'})]\n${att.textContent.slice(0, MAX_ATTACHMENT_TEXT_CHARS)}`
+            text: `[Attached file: ${att.name || 'file'} (${att.mimeType || 'text/plain'})]\n${inlineBody}`
           });
         } else if (typeof att.dataBase64 === 'string' && att.dataBase64 && allowBinaryAt[index]) {
           extraParts.push({
@@ -271,7 +279,7 @@ function pushSourceItem(target, seen, rawItem, defaultNote = '') {
   const url = cleanText(rawItem.url, 240);
   const site = cleanText(rawItem.site, 48) || extractSiteHost(url) || cleanText(rawItem.source, 32);
   const title = cleanText(rawItem.title, 80);
-  const note = cleanText(rawItem.snippet || rawItem.description || defaultNote, 100);
+  const note = cleanText(rawItem.snippet || rawItem.description || defaultNote, 260);
   if (!site && !title && !url) return;
 
   const key = url || `${site}::${title.toLowerCase()}`;
@@ -367,7 +375,7 @@ export function sanitizeMessageSources(
       out.push({ site: site || 'web', title: title || site });
     } else {
       const url = cleanText(item.url, 240);
-      const note = cleanText(item.note, 100);
+      const note = cleanText(item.note, 260);
       out.push({
         site: site || 'web',
         title: title || site,
@@ -432,7 +440,7 @@ export function formatAssistantContextWithSources(content, sources, assistantAge
 
   if (compactOnly) {
     const summary = cleaned.map((s) => `${s.site} (${s.title})`).join('; ');
-    return `${content}\n\n[Earlier sources: ${summary}]`;
+    return `${content}\n\n[Earlier sources (re-search via web_search/fetch_url if details needed): ${summary}]`;
   }
 
   const summary = cleaned
@@ -602,4 +610,201 @@ export function appendRecoveredSearchEvidenceToTurns(turns, allSearchResults) {
     parts: [...lastTurn.parts, { text: note }]
   };
   return updated;
+}
+
+function normalizeMemoryNoteKind(kind) {
+  return kind === 'file' || kind === 'page' ? kind : 'fact';
+}
+
+function normalizeNoteKey(note) {
+  const url = note.url ? note.url.toLowerCase() : '';
+  return url ? `${note.kind}:${url}` : `${note.kind}:${note.title.toLowerCase()}`;
+}
+
+export function sanitizeChatMemory(rawMemory) {
+  if (!rawMemory || typeof rawMemory !== 'object') {
+    return { notes: [] };
+  }
+
+  const rawNotes = Array.isArray(rawMemory.notes) ? rawMemory.notes : [];
+  const notes = [];
+  const seen = new Set();
+
+  for (const item of rawNotes) {
+    if (!item || typeof item !== 'object') continue;
+    const title = cleanText(item.title, 140);
+    const summary = typeof item.summary === 'string'
+      ? item.summary.replace(/\s+/g, ' ').trim().slice(0, MAX_CHAT_MEMORY_SUMMARY_CHARS)
+      : '';
+    if (!title || !summary) continue;
+
+    const kind = normalizeMemoryNoteKind(item.kind);
+    const url = cleanText(item.url, 280);
+    const createdAt = sanitizeCreatedAt(item.createdAt) || new Date().toISOString();
+    const entry = {
+      id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 80) : `mem_${notes.length + 1}`,
+      kind,
+      title,
+      summary,
+      ...(url ? { url } : {}),
+      createdAt,
+      ...(item.pinned === true ? { pinned: true } : {})
+    };
+
+    const key = normalizeNoteKey(entry);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    notes.push(entry);
+    if (notes.length >= MAX_CHAT_MEMORY_NOTES) break;
+  }
+
+  const rollingSummary =
+    typeof rawMemory.rollingSummary === 'string' && rawMemory.rollingSummary.trim()
+      ? rawMemory.rollingSummary.trim().slice(0, MAX_ROLLING_SUMMARY_CHARS)
+      : undefined;
+  const compactedThroughCount =
+    Number.isFinite(Number(rawMemory.compactedThroughCount)) && Number(rawMemory.compactedThroughCount) >= 0
+      ? Math.floor(Number(rawMemory.compactedThroughCount))
+      : undefined;
+
+  return {
+    ...(rollingSummary ? { rollingSummary } : {}),
+    ...(compactedThroughCount !== undefined ? { compactedThroughCount } : {}),
+    notes
+  };
+}
+
+export function mergeChatMemory(existingRaw, updateRaw) {
+  const existing = sanitizeChatMemory(existingRaw);
+  const update = sanitizeChatMemory(updateRaw);
+
+  const byKey = new Map();
+  for (const note of existing.notes) {
+    byKey.set(normalizeNoteKey(note), note);
+  }
+  for (const note of update.notes) {
+    const key = normalizeNoteKey(note);
+    const prev = byKey.get(key);
+    if (prev) {
+      byKey.set(key, {
+        ...prev,
+        ...note,
+        id: prev.id,
+        pinned: prev.pinned || note.pinned,
+        summary: note.summary.length >= prev.summary.length * 0.65 ? note.summary : prev.summary
+      });
+    } else {
+      byKey.set(key, note);
+    }
+  }
+
+  const nonPageNotes = Array.from(byKey.values()).filter((n) => n.kind !== 'page');
+  const pageNotes = Array.from(byKey.values())
+    .filter((n) => n.kind === 'page')
+    .sort((a, b) => {
+      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+      return b.createdAt.localeCompare(a.createdAt);
+    })
+    .slice(0, MAX_CHAT_PAGE_NOTES);
+
+  const mergedNotes = [...nonPageNotes, ...pageNotes]
+    .sort((a, b) => {
+      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+      if (a.kind === 'file' && b.kind !== 'file') return -1;
+      if (a.kind !== 'file' && b.kind === 'file') return 1;
+      return b.createdAt.localeCompare(a.createdAt);
+    })
+    .slice(0, MAX_CHAT_MEMORY_NOTES);
+
+  const rollingSummary = update.rollingSummary || existing.rollingSummary;
+  const compactedThroughCount = Math.max(
+    existing.compactedThroughCount ?? 0,
+    update.compactedThroughCount ?? 0
+  );
+
+  return {
+    ...(rollingSummary ? { rollingSummary } : {}),
+    ...(compactedThroughCount > 0 ? { compactedThroughCount } : {}),
+    notes: mergedNotes
+  };
+}
+
+function tokenizeQueryForMemory(text) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  return Array.from(
+    new Set(
+      text
+        .toLowerCase()
+        .split(/[^a-z0-9æøåа-яіїєґ._-]+/iu)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2)
+    )
+  ).slice(0, 40);
+}
+
+/**
+ * Selects the most relevant and recent remembered files/pages/facts for the active turn,
+ * ensuring files and important pages stay recalled even 40+ turns later.
+ */
+export function selectDynamicChatMemories(notes, queryText = '', maxItems = 12) {
+  const cleaned = sanitizeChatMemory({ notes }).notes;
+  if (cleaned.length <= maxItems) return cleaned;
+
+  const queryLower = String(queryText || '').toLowerCase();
+  const queryTokens = tokenizeQueryForMemory(queryText);
+
+  const byRecency = cleaned.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const recentIds = new Set(byRecency.slice(0, 4).map((n) => n.id));
+
+  const scored = byRecency.map((note, recencyIdx) => {
+    let score = 0;
+    if (recentIds.has(note.id)) score += 30 - recencyIdx * 3;
+    if (note.pinned) score += 25;
+    if (note.kind === 'file') score += 8;
+
+    const titleLower = note.title.toLowerCase();
+    const urlLower = (note.url || '').toLowerCase();
+    const haystack = `${titleLower} ${urlLower} ${note.summary.toLowerCase()}`;
+
+    if (titleLower && queryLower.includes(titleLower)) score += 100;
+    if (urlLower && queryLower.includes(urlLower)) score += 90;
+
+    for (const token of queryTokens) {
+      if (haystack.includes(token)) {
+        score += titleLower.includes(token) ? 16 : 8;
+      }
+    }
+
+    return { note, score, recencyIdx };
+  });
+
+  return scored
+    .sort((a, b) => b.score - a.score || a.recencyIdx - b.recencyIdx)
+    .slice(0, maxItems)
+    .map((entry) => entry.note);
+}
+
+export function buildChatMemoryContextBlock(chatMemory, queryText = '') {
+  const sanitized = sanitizeChatMemory(chatMemory);
+  const selectedNotes = selectDynamicChatMemories(sanitized.notes, queryText, 12);
+  if (!sanitized.rollingSummary && selectedNotes.length === 0) return '';
+
+  const sections = [];
+  if (sanitized.rollingSummary) {
+    sections.push(
+      `[EARLIER CONVERSATION SUMMARY — older turns before the active 20-exchange window]\n${sanitized.rollingSummary}`
+    );
+  }
+  if (selectedNotes.length > 0) {
+    const lines = selectedNotes.map((note) => {
+      const label = note.kind === 'file' ? 'FILE' : note.kind === 'page' ? 'PAGE' : 'NOTE';
+      const urlPart = note.url ? ` (${note.url})` : '';
+      return `- [${label}] ${note.title}${urlPart}: ${note.summary}`;
+    });
+    sections.push(
+      `[PERSISTENT CHAT MEMORY — IMPORTANT FILES & PAGES IN THIS CHAT (preserve exact facts/numbers even 40+ turns later)]\n${lines.join('\n')}`
+    );
+  }
+
+  return sections.join('\n\n');
 }

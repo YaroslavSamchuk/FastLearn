@@ -22,7 +22,9 @@ import {
   getThinkingConfig,
   lockLatestUserMessage,
   normalizeServerQuota,
-  selectChatModelsForUsage
+  normalizeThinkingMode,
+  selectChatModelsForUsage,
+  type ThinkingMode
 } from '../server/modelConfig.js';
 import {
   getOpenAIProviderTargets,
@@ -33,18 +35,31 @@ import {
   MAX_CHAT_HISTORY_MESSAGES,
   appendRecoveredSearchEvidenceToTurns,
   buildChatContextTurns,
+  buildChatMemoryContextBlock,
   compactActiveContentsToolHistory,
   compactMessagesSources,
   extractSearchDigest,
   sanitizeAttachmentMeta,
   sanitizeAttachmentPayloads,
+  sanitizeChatMemory,
   sanitizeCreatedAt,
   sanitizeMessageSources,
   sanitizeTimeZone,
   stripEchoedTimestampPrefix,
   type ChatAttachmentPayload,
+  type ChatContextMemory,
   type CompactSource
 } from '../server/historyCompactor.js';
+import {
+  FILE_TOOL_NAMES,
+  buildChatFileCatalogBlock,
+  executeChatFileTool,
+  sanitizeChatFileEntries,
+  type ChatFileVaultEntry,
+  type IssuedFileRefEvent
+} from '../server/fileVault.js';
+import { fingerprintApiKey, uploadGeminiFile } from '../server/geminiFiles.js';
+import { distillChatTurnMemory } from '../server/memoryDistiller.js';
 import {
   SEARCH_TOOL_NAMES,
   SearchRouterState,
@@ -239,7 +254,7 @@ const DEFAULT_MODELS = [...DEFAULT_GEMINI_MODEL_LIST];
 
 const MAX_MESSAGES = MAX_CHAT_HISTORY_MESSAGES;
 const MAX_MESSAGE_CHARS = 6_000;
-const MAX_TOTAL_CHARS = 42_000;
+const MAX_TOTAL_CHARS = 120_000;
 const MAX_BODY_CHARS = 160_000;
 const MAX_CHAT_BODY_CHARS = 16_000_000;
 const MAX_MEMORY_ITEMS = MAX_FACTS_PER_SCOPE;
@@ -675,13 +690,33 @@ function parseMessages(value: unknown): ClientMessage[] {
   return compactMessagesSources(recent);
 }
 
+function parseOverflowMessages(value: unknown): Array<{ role: 'user' | 'assistant'; content: string; attachments?: unknown[] }> {
+  if (!Array.isArray(value)) return [];
+  return value.slice(-24).flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const record = item as Record<string, unknown>;
+    const role = record.role === 'assistant' ? 'assistant' : record.role === 'user' ? 'user' : null;
+    const content = cleanString(record.content, 800);
+    const attachments = role === 'user' ? sanitizeAttachmentMeta(record.attachments) : [];
+    if (!role || (!content && attachments.length === 0)) return [];
+    return [{ role, content, ...(attachments.length > 0 ? { attachments } : {}) }];
+  });
+}
+
 function buildContents(
   messages: ClientMessage[],
   language: 'da' | 'en',
   memories: UserMemories,
-  timeZone: string
+  timeZone: string,
+  chatMemory?: ChatContextMemory | null,
+  chatFiles: ChatFileVaultEntry[] = []
 ) {
-  const systemPrompt = buildSystemPrompt(language, memories, true);
+  const latestMsg = messages[messages.length - 1];
+  const prevMsg = messages.length > 1 ? messages[messages.length - 2] : undefined;
+  const queryContext = `${prevMsg?.content ?? ''}\n${latestMsg?.content ?? ''}`;
+  const chatMemoryBlock = buildChatMemoryContextBlock(chatMemory, queryContext);
+  const chatFilesBlock = buildChatFileCatalogBlock(chatFiles, chatMemory?.notes);
+  const systemPrompt = buildSystemPrompt(language, memories, true, chatMemoryBlock, chatFilesBlock);
   const contextTurns = buildChatContextTurns(messages, {
     language,
     timeZone,
@@ -788,6 +823,12 @@ async function generateReply(
   language: 'da' | 'en',
   timeZone: string,
   memories: UserMemories,
+  chatMemory: ChatContextMemory,
+  overflowMessages: Array<{ role: 'user' | 'assistant'; content: string; attachments?: unknown[] }>,
+  chatFiles: ChatFileVaultEntry[],
+  pastChats: unknown[],
+  activeChatId: string,
+  thinkingMode: ThinkingMode,
   signal: AbortSignal,
   id: string,
   ownerId: string,
@@ -796,7 +837,11 @@ async function generateReply(
   onSearch: (event: { tools: string[] }) => void,
   onSources: (sources: CompactSource[]) => void,
   onStatus: (event: AssistantStatusEvent) => void
-): Promise<{ text: string; model: string }> {
+): Promise<{
+  text: string;
+  model: string;
+  afterStream?: () => Promise<Record<string, unknown> | null>;
+}> {
   const keys = rotate(getKeys(env));
   const openAiTargets = getOpenAIProviderTargets(env as unknown as Record<string, unknown>);
   if (keys.length === 0 && openAiTargets.length === 0) {
@@ -806,25 +851,125 @@ async function generateReply(
     );
   }
 
-  const hasBinaryAttachments = messages.some(
-    (msg) =>
-      msg.role === 'user' &&
-      Array.isArray(msg.attachments) &&
-      msg.attachments.some((att) => Boolean(att.dataBase64))
-  );
-  const hasNonImageBinary = messages.some(
-    (msg) =>
-      msg.role === 'user' &&
-      Array.isArray(msg.attachments) &&
-      msg.attachments.some((att) => Boolean(att.dataBase64) && !att.mimeType.startsWith('image/'))
-  );
+  const hasBinaryAttachments =
+    messages.some(
+      (msg) =>
+        msg.role === 'user' &&
+        Array.isArray(msg.attachments) &&
+        msg.attachments.some((att) => Boolean(att.dataBase64))
+    ) || chatFiles.some((f) => Boolean(f.dataBase64 || f.geminiRefs));
+  const hasNonImageBinary =
+    messages.some(
+      (msg) =>
+        msg.role === 'user' &&
+        Array.isArray(msg.attachments) &&
+        msg.attachments.some((att) => Boolean(att.dataBase64) && !att.mimeType.startsWith('image/'))
+    ) ||
+    chatFiles.some(
+      (f) => Boolean(f.dataBase64 || f.geminiRefs) && !String(f.mimeType || '').startsWith('image/')
+    );
 
   const models = selectChatModelsForUsage(getModels(env), usedInWindow, {
     hasBinaryAttachments,
     hasNonImageBinary
   });
   logEvent('chat_model_tier', { id, usedInWindow, models, hasBinaryAttachments });
-  const { systemPrompt, contextTurns, contents } = buildContents(messages, language, memories, timeZone);
+  const { systemPrompt, contextTurns, contents } = buildContents(
+    messages,
+    language,
+    memories,
+    timeZone,
+    chatMemory,
+    chatFiles
+  );
+  const latestUserMsg = messages[messages.length - 1];
+  const makeAfterStream =
+    (
+      finalText: string,
+      searchResultsForTurn: unknown[],
+      winningGeminiKey = '',
+      issuedRefs: IssuedFileRefEvent[] = []
+    ) =>
+    async () => {
+      const keyHint = winningGeminiKey ? fingerprintApiKey(winningGeminiKey) : '';
+      const uncachedLarge = winningGeminiKey
+        ? chatFiles
+            .filter(
+              (f) => f.dataBase64 && f.dataBase64.length > 350_000 && !f.geminiRefs?.[keyHint]?.uri
+            )
+            .slice(-2)
+        : [];
+
+      const [distilled, ...uploadedRefs] = await Promise.all([
+        distillChatTurnMemory({
+          userContent: latestUserMsg?.content ?? '',
+          attachments: latestUserMsg?.attachments ?? [],
+          assistantReply: finalText,
+          searchResults: searchResultsForTurn,
+          overflowMessages,
+          existingMemory: chatMemory,
+          geminiKeys: keys,
+          geminiModels: models,
+          openAiTargets,
+          signal
+        }).catch(() => null),
+        ...uncachedLarge.map(async (f) => {
+          const ref = await uploadGeminiFile({
+            apiKey: winningGeminiKey,
+            mimeType: f.mimeType,
+            fileName: f.name,
+            dataBase64: f.dataBase64 as string,
+            signal
+          });
+          return ref
+            ? {
+                attachmentId: f.id,
+                keyHint: ref.keyHint,
+                uri: ref.uri,
+                mimeType: ref.mimeType,
+                expiresAt: ref.expiresAt
+              }
+            : null;
+        })
+      ]);
+
+      const fileRefs = [...issuedRefs, ...uploadedRefs.filter(Boolean)];
+      if (!distilled && fileRefs.length === 0) return null;
+      return {
+        ...(distilled ? { chatMemory: distilled } : {}),
+        ...(fileRefs.length > 0 ? { fileRefs } : {})
+      };
+    };
+
+  const buildGeminiAttemptContents = (baseTurns: unknown[], apiKey: string): unknown[] => {
+    const keyHint = fingerprintApiKey(apiKey);
+    if (!keyHint || chatFiles.length === 0) return baseTurns;
+    const refsByData = new Map<string, { mimeType: string; fileUri: string }>();
+    for (const f of chatFiles) {
+      const ref = f.geminiRefs?.[keyHint];
+      if (ref?.uri && f.dataBase64) {
+        refsByData.set(f.dataBase64, { mimeType: ref.mimeType || f.mimeType, fileUri: ref.uri });
+      }
+    }
+    if (refsByData.size === 0) return baseTurns;
+    return baseTurns.map((turn) => {
+      if (!turn || typeof turn !== 'object') return turn;
+      const t = turn as { role?: string; parts?: Array<Record<string, unknown>> };
+      if (t.role !== 'user' || !Array.isArray(t.parts)) return turn;
+      let changed = false;
+      const nextParts = t.parts.map((part) => {
+        const inlineData = part?.inlineData as { data?: string } | undefined;
+        const b64 = inlineData?.data;
+        const fileData = b64 ? refsByData.get(b64) : undefined;
+        if (fileData) {
+          changed = true;
+          return { fileData };
+        }
+        return part;
+      });
+      return changed ? { ...t, parts: nextParts } : turn;
+    });
+  };
   const searchServers = parseSearchServers(env.SEARXNG_URLS);
   const searchApiKey = (env.SEARXNG_API_KEY ?? '').trim();
   const searchCoordinator = createDurableSearchCoordinator(env);
@@ -855,16 +1000,20 @@ async function generateReply(
       if (Date.now() > deadline || signal.aborted) break;
 
       const started = Date.now();
-      const thinkingConfig = getThinkingConfig(model);
+      const thinkingConfig = getThinkingConfig(model, thinkingMode);
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         model
       )}:generateContent?key=${encodeURIComponent(keys[index] as string)}`;
 
       try {
-        let activeContents: unknown[] = gatheredSearchResults.length > 0
+        const activeKey = keys[index] as string;
+        const baseWithRecovered: unknown[] = gatheredSearchResults.length > 0
           ? appendRecoveredSearchEvidenceToTurns(contents, gatheredSearchResults)
           : [...contents];
+        let usedFileUriOptimization = true;
+        let activeContents: unknown[] = buildGeminiAttemptContents(baseWithRecovered, activeKey);
         const allSearchResults: unknown[] = [...gatheredSearchResults];
+        const issuedFileRefs: IssuedFileRefEvent[] = [];
         let modelUnavailable = false;
 
         for (let round = 0; round < 5; round += 1) {
@@ -888,9 +1037,22 @@ async function generateReply(
                 }
               })
             },
-            getModelRoundTimeoutMs(model, round, hasMoreModels, hasBinaryAttachments),
+            getModelRoundTimeoutMs(model, round, hasMoreModels, hasBinaryAttachments, thinkingMode),
             signal
           );
+
+          if (
+            !response.ok &&
+            (response.status === 400 || response.status === 403 || response.status === 404) &&
+            round === 0 &&
+            usedFileUriOptimization &&
+            activeContents !== baseWithRecovered
+          ) {
+            usedFileUriOptimization = false;
+            activeContents = [...baseWithRecovered];
+            round -= 1;
+            continue;
+          }
 
           if (!response.ok) {
             lastError = await readUpstreamError(response);
@@ -922,7 +1084,9 @@ async function generateReply(
           if (allowToolsThisRound && functionCallParts.length > 0) {
             const resultsByIndex: unknown[] = new Array(functionCallParts.length);
             const searchEntries: Array<{ index: number; call: { name: string; args: unknown } }> = [];
+            const fileEntries: Array<{ index: number; name: string; args: unknown }> = [];
             const memoryEntries: Array<{ index: number; name: string; args: unknown }> = [];
+            const recalledMediaParts: unknown[] = [];
 
             for (let i = 0; i < functionCallParts.length; i += 1) {
               const call = functionCallParts[i]?.functionCall;
@@ -933,6 +1097,8 @@ async function generateReply(
               }
               if (SEARCH_TOOL_NAMES.has(call.name)) {
                 searchEntries.push({ index: i, call: { name: call.name, args: call.args } });
+              } else if (FILE_TOOL_NAMES.has(call.name)) {
+                fileEntries.push({ index: i, name: call.name, args: call.args });
               } else {
                 memoryEntries.push({ index: i, name: call.name, args: call.args });
               }
@@ -984,6 +1150,36 @@ async function generateReply(
               });
             }
 
+            for (const entry of fileEntries) {
+              try {
+                const outcome = await executeChatFileTool({
+                  name: entry.name,
+                  args: (entry.args && typeof entry.args === 'object' ? entry.args : {}) as Record<string, unknown>,
+                  chatFiles,
+                  pastChats,
+                  chatMemoryNotes: chatMemory.notes,
+                  activeChatId,
+                  language,
+                  geminiApiKey: activeKey,
+                  geminiKeys: keys,
+                  env: env as unknown as Record<string, unknown>,
+                  signal
+                });
+                resultsByIndex[entry.index] = outcome.result;
+                if (Array.isArray(outcome.recalledMediaParts)) {
+                  recalledMediaParts.push(...outcome.recalledMediaParts);
+                }
+                if (outcome.newFileRef) {
+                  issuedFileRefs.push(outcome.newFileRef);
+                }
+              } catch (toolErr) {
+                resultsByIndex[entry.index] = {
+                  ok: false,
+                  error: toolErr instanceof Error ? toolErr.message : String(toolErr)
+                };
+              }
+            }
+
             for (const entry of memoryEntries) {
               const operation = await applyMemoryTool(env, ownerId, memories, entry.name, entry.args);
               memories = operation.memories;
@@ -1003,6 +1199,12 @@ async function generateReply(
                 phase: 'analyzing',
                 tools: searchEntries.map((entry) => entry.call.name),
                 count: searchEntries.length
+              });
+            } else if (fileEntries.length > 0) {
+              onStatus({
+                phase: 'analyzing',
+                tools: fileEntries.map((entry) => entry.name),
+                count: fileEntries.length
               });
             } else if (memoryEntries.length > 0) {
               onStatus({ phase: 'memory' });
@@ -1024,7 +1226,7 @@ async function generateReply(
             activeContents = compactActiveContentsToolHistory([
               ...activeContents,
               { role: 'model', parts },
-              { role: 'user', parts: responseParts }
+              { role: 'user', parts: [...responseParts, ...recalledMediaParts] }
             ]);
             continue;
           }
@@ -1047,7 +1249,11 @@ async function generateReply(
             ms: Date.now() - started,
             chars: text.length
           });
-          return { text, model };
+          return {
+            text,
+            model,
+            afterStream: makeAfterStream(text, allSearchResults, activeKey, issuedFileRefs)
+          };
         }
         if (modelUnavailable) break;
         continue;
@@ -1080,6 +1286,7 @@ async function generateReply(
       contextTurns: fallbackTurns,
       toolDeclarations: ALL_TOOL_DECLARATIONS,
       enableTools: true,
+      thinkingMode,
       searchConfig: {
         servers: searchServers,
         apiKey: searchApiKey,
@@ -1096,15 +1303,30 @@ async function generateReply(
         if (operation.event) onMemory(operation.event);
         return operation.result;
       },
+      onFileTool: (name, args) =>
+        executeChatFileTool({
+          name,
+          args,
+          chatFiles,
+          pastChats,
+          chatMemoryNotes: chatMemory.notes,
+          activeChatId,
+          language,
+          geminiKeys: keys,
+          env: env as unknown as Record<string, unknown>,
+          signal
+        }),
       onSearch,
       onSources,
       onStatus,
       onLog: (event, data) => logEvent(event, { id, ...data })
     });
     if (fallback.ok) {
+      const cleanFallback = stripEchoedTimestampPrefix(fallback.text).trim() || fallback.text;
       return {
-        text: stripEchoedTimestampPrefix(fallback.text).trim() || fallback.text,
-        model: fallback.model
+        text: cleanFallback,
+        model: fallback.model,
+        afterStream: makeAfterStream(cleanFallback, gatheredSearchResults)
       };
     } else if (fallback.error) {
       lastError = fallback.error;
@@ -1129,7 +1351,11 @@ function sseReply(
     onSearch: (event: { tools: string[] }) => void;
     onSources: (sources: CompactSource[]) => void;
     onStatus: (event: AssistantStatusEvent) => void;
-  }) => Promise<{ text: string; model: string }>,
+  }) => Promise<{
+    text: string;
+    model: string;
+    afterStream?: () => Promise<Record<string, unknown> | null>;
+  }>,
   signal: AbortSignal
 ): Response {
   const encoder = new TextEncoder();
@@ -1172,6 +1398,10 @@ function sseReply(
           if (signal.aborted || cancelled) break;
           send({ token });
           await new Promise((resolve) => setTimeout(resolve, 8));
+        }
+        if (!cancelled && !signal.aborted && reply.afterStream) {
+          const extra = await reply.afterStream().catch(() => null);
+          if (extra) send(extra);
         }
         if (!cancelled && !signal.aborted) {
           controller.enqueue(encoder.encode('data: [DONE]\n\n'));
@@ -1653,7 +1883,13 @@ async function handleChat(request: Request, env: Env, id: string, user: StoredUs
   const language = body.language === 'en' ? 'en' : 'da';
   const timeZone = sanitizeTimeZone(body.timeZone);
   const messages = parseMessages(body.messages);
+  const chatMemory = sanitizeChatMemory(body.chatMemory);
+  const overflowMessages = parseOverflowMessages(body.overflowMessages);
+  const chatFiles = sanitizeChatFileEntries(body.chatFiles);
+  const activeChatId = typeof body.activeChatId === 'string' ? body.activeChatId.trim().slice(0, 80) : '';
+  const thinkingMode = normalizeThinkingMode(body.thinkingMode);
   const workspace = await getWorkspace(env, user.googleSub);
+  const pastChats = Array.isArray(workspace.chats) ? workspace.chats : [];
   const quota = normalizeServerQuota(workspace.quota);
   if (quota.remaining <= 0) {
     throw new HttpError(429, 'Добовий ліміт повідомлень вичерпано');
@@ -1669,6 +1905,12 @@ async function handleChat(request: Request, env: Env, id: string, user: StoredUs
         language,
         timeZone,
         memories,
+        chatMemory,
+        overflowMessages,
+        chatFiles,
+        pastChats,
+        activeChatId,
+        thinkingMode,
         request.signal,
         id,
         workspace.ownerId,
@@ -2324,6 +2566,9 @@ async function handleWorkspace(request: Request, env: Env, user: StoredUser): Pr
 
   const update: Record<string, unknown> = { updatedAt: Date.now() };
   if (body.theme === 'dark' || body.theme === 'light') update.theme = body.theme;
+  if (body.thinkingMode !== undefined) {
+    update.thinkingMode = normalizeThinkingMode(body.thinkingMode);
+  }
   if (body.currentLanguage === 'da' || body.currentLanguage === 'en') {
     update.currentLanguage = body.currentLanguage;
   }
@@ -2340,13 +2585,18 @@ async function handleWorkspace(request: Request, env: Env, user: StoredUser): Pr
       const id = cleanString(item._id, 160);
       if (!id || (item.language !== 'da' && item.language !== 'en')) return [];
       const now = new Date().toISOString();
+      const memory = sanitizeChatMemory(item.memory);
+      const hasMemory = Boolean(
+        memory.rollingSummary || memory.notes.length > 0 || memory.compactedThroughCount
+      );
       return [{
         _id: id,
         userId: `google_${user.googleSub}`,
         language: item.language,
         title: cleanString(item.title, 80) || 'New conversation',
         createdAt: cleanString(item.createdAt, 40) || now,
-        updatedAt: cleanString(item.updatedAt, 40) || now
+        updatedAt: cleanString(item.updatedAt, 40) || now,
+        ...(hasMemory ? { memory } : {})
       }];
     });
   }

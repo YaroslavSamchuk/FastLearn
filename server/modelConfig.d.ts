@@ -1,6 +1,9 @@
 export const MAX_FACT_CHARS: number;
 export const MAX_FACTS_PER_SCOPE: number;
 export const MAX_CHAT_THINKING_TOKENS: number;
+export type ThinkingMode = 'auto' | 'minimal' | 'medium' | 'high';
+export const THINKING_MODES: ThinkingMode[];
+export function normalizeThinkingMode(mode: unknown): ThinkingMode;
 export const DEFAULT_GEMINI_MODEL_LIST: string[];
 export const DEFAULT_GEMINI_MODELS: string;
 export const USER_DAILY_MESSAGE_LIMIT: number;
@@ -26,8 +29,11 @@ export function selectChatModelsForUsage(
 
 export function getFastModelCandidates(models?: string[] | string, limit?: number): string[];
 
-export function getThinkingConfig(model: string): {
-  thinkingLevel: 'minimal' | 'low' | 'medium';
+export function getThinkingConfig(
+  model: string,
+  thinkingMode?: ThinkingMode | string
+): {
+  thinkingLevel: 'minimal' | 'low' | 'medium' | 'high';
   thinkingBudget?: never;
 } | {
   thinkingBudget: number;
@@ -46,13 +52,25 @@ export function getModelRoundTimeoutMs(
   model: string,
   round?: number,
   hasMoreModels?: boolean,
-  hasBinaryAttachments?: boolean
+  hasBinaryAttachments?: boolean,
+  thinkingMode?: ThinkingMode | string
 ): number;
 
 export function getChatLanguageInstruction(language: 'da' | 'en'): string;
 
 export const MEMORY_TOOL_DECLARATIONS: Array<{
   name: 'save_memory' | 'update_memory' | 'forget_memory';
+  description: string;
+  parameters: Record<string, unknown>;
+}>;
+
+export const CHAT_FILE_TOOL_DECLARATIONS: Array<{
+  name:
+    | 'list_chat_files'
+    | 'search_file_chunks'
+    | 'read_file_lines'
+    | 'recall_file'
+    | 'search_past_chats';
   description: string;
   parameters: Record<string, unknown>;
 }>;
@@ -81,7 +99,9 @@ export const BASE_PROMPTS: Record<'da' | 'en', string>;
 export function buildSystemPrompt(
   language?: 'da' | 'en',
   userMemories?: { global?: string[]; da?: string[]; en?: string[] } | null,
-  enableTools?: boolean
+  enableTools?: boolean,
+  chatMemoryBlock?: string,
+  chatFilesBlock?: string
 ): string;
 
 export function buildPrimingAcknowledgement(language?: 'da' | 'en'): string;

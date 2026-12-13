@@ -61,6 +61,11 @@ function formatSearchLabel(tools: string[], sources: string[], count: number): s
     if (only === 'fetch_url') return 'Читає сторінку';
     if (only === 'news_search') return 'Перевіряє новини';
     if (only === 'research_topic') return 'Досліджує тему';
+    if (only === 'recall_file') return 'Відкриває файл із пам’яті';
+    if (only === 'read_file_lines' || only === 'search_file_chunks' || only === 'list_chat_files') {
+      return 'Читає файл';
+    }
+    if (only === 'search_past_chats') return 'Шукає у минулих діалогах';
     if (only === 'media_search') {
       const namedSources = sources
         .map((src) => SOURCE_LABELS[src] || src)
@@ -110,7 +115,18 @@ export function reduceWaitingState(
   }
 
   if (event.phase === 'analyzing') {
-    const stepTotal = prev.completedSearches + Math.max(1, count || prev.count || 1);
+    const fileToolLabel = formatSearchLabel(tools, sources, count);
+    const hasFileOrPastTool = tools.some(
+      (t) =>
+        t === 'list_chat_files' ||
+        t === 'search_file_chunks' ||
+        t === 'read_file_lines' ||
+        t === 'recall_file' ||
+        t === 'search_past_chats'
+    );
+    const stepTotal = hasFileOrPastTool
+      ? prev.completedSearches
+      : prev.completedSearches + Math.max(1, count || prev.count || 1);
     return {
       ...prev,
       phase: 'analyzing',
@@ -118,7 +134,7 @@ export function reduceWaitingState(
       sources,
       count,
       completedSearches: stepTotal,
-      lastStepLabel: prev.lastStepLabel || formatSearchLabel(tools, sources, count)
+      lastStepLabel: prev.lastStepLabel || fileToolLabel
     };
   }
 
@@ -155,8 +171,16 @@ export function describeWaitingState(state: WaitingState): {
   }
 
   if (state.phase === 'analyzing') {
+    const hasFileOrPastTool = state.tools.some(
+      (t) =>
+        t === 'list_chat_files' ||
+        t === 'search_file_chunks' ||
+        t === 'read_file_lines' ||
+        t === 'recall_file' ||
+        t === 'search_past_chats'
+    );
     return {
-      label: 'Аналізує результати',
+      label: hasFileOrPastTool ? formatSearchLabel(state.tools, state.sources, state.count) : 'Аналізує результати',
       trail:
         state.completedSearches > 0
           ? `Перевірено ${formatQueryCount(state.completedSearches)}`

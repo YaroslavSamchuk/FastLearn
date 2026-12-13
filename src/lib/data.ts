@@ -14,6 +14,7 @@ import {
 import {
   compactMessagesSources,
   sanitizeAttachmentMeta,
+  sanitizeChatMemory,
   sanitizeMessageSources
 } from '../../server/historyCompactor.js';
 import {
@@ -173,6 +174,10 @@ function normalizeChat(value: unknown): Chat | null {
   const chat = value as Record<string, unknown>;
   if (typeof chat._id !== 'string' || !chat._id) return null;
   if (chat.language !== 'da' && chat.language !== 'en') return null;
+  const memory = sanitizeChatMemory(chat.memory);
+  const hasMemory = Boolean(
+    memory.rollingSummary || memory.notes.length > 0 || memory.compactedThroughCount
+  );
   return {
     _id: chat._id,
     userId: typeof chat.userId === 'string' ? chat.userId : 'local',
@@ -184,7 +189,8 @@ function normalizeChat(value: unknown): Chat | null {
           ? 'Ny samtale'
           : 'New conversation',
     createdAt: typeof chat.createdAt === 'string' ? chat.createdAt : new Date().toISOString(),
-    updatedAt: typeof chat.updatedAt === 'string' ? chat.updatedAt : new Date().toISOString()
+    updatedAt: typeof chat.updatedAt === 'string' ? chat.updatedAt : new Date().toISOString(),
+    ...(hasMemory ? { memory } : {})
   };
 }
 

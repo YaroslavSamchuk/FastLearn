@@ -1,16 +1,19 @@
 // language: TypeScript (React), file: src/components/ChatInput.tsx, target: Web / Mobile Browser
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Plus, Square, X } from 'lucide-react';
-import { Language } from '../types.ts';
+import { ArrowUp, ChevronDown, Plus, Square, X } from 'lucide-react';
+import { Language, ThinkingMode } from '../types.ts';
 import { haptic } from '../utils/haptics.ts';
 import { MAX_ATTACHMENTS, formatAttachmentSize } from '../utils/attachments.ts';
 import { DAILY_LIMIT, formatResetAt } from '../lib/data.ts';
+import { THINKING_MODE_OPTIONS, ThinkingModeModal } from './ThinkingModeModal.tsx';
 
 interface ChatInputProps {
   onSend: (text: string, files: File[]) => void;
   onAbort?: () => void;
   disabled?: boolean;
   language: Language;
+  thinkingMode?: ThinkingMode;
+  onChangeThinkingMode?: (mode: ThinkingMode) => void;
   remainingMessages?: number;
   dailyLimit?: number;
   resetAt?: string;
@@ -28,6 +31,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   onAbort,
   disabled,
   language,
+  thinkingMode = 'auto',
+  onChangeThinkingMode,
   remainingMessages = DAILY_LIMIT,
   dailyLimit = DAILY_LIMIT,
   resetAt,
@@ -37,8 +42,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 }) => {
   const [text, setText] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
+  const [isThinkingModalOpen, setIsThinkingModalOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const activeThinkingOption =
+    THINKING_MODE_OPTIONS.find((option) => option.id === thinkingMode) ?? THINKING_MODE_OPTIONS[0];
 
   const isSending = Boolean(disabled);
   const isLimitReached = remainingMessages <= 0;
@@ -188,6 +196,30 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           aria-hidden="true"
         />
 
+        <div className="mb-1.5 flex items-center sm:mb-2">
+          <button
+            type="button"
+            onClick={() => {
+              haptic.tap();
+              setIsThinkingModalOpen(true);
+            }}
+            className="inline-flex h-7 w-[36%] min-w-[112px] max-w-[156px] items-center justify-between gap-1.5 rounded-lg border border-black/[0.1] bg-white px-2.5 text-[11.5px] font-medium text-[#1c1917] transition-[background-color,border-color,color,transform] duration-150 ease-unslop hover:border-black/25 hover:bg-[#eceae4] active:scale-[0.98] dark:border-white/[0.1] dark:bg-[#1c1a18] dark:text-[#efede8] dark:hover:border-white/25 dark:hover:bg-[#262421] sm:h-7 sm:w-auto sm:min-w-0 sm:max-w-none sm:justify-start"
+            aria-haspopup="dialog"
+            aria-expanded={isThinkingModalOpen}
+            aria-label={`Режим мислення: ${activeThinkingOption.title}`}
+            title={`Режим мислення: ${activeThinkingOption.title}`}
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${activeThinkingOption.dotClass}`}
+                aria-hidden="true"
+              />
+              <span className="truncate">{activeThinkingOption.shortLabel}</span>
+            </span>
+            <ChevronDown className="h-3 w-3 shrink-0 text-[#736d65] dark:text-[#8a847c]" strokeWidth={1.75} />
+          </button>
+        </div>
+
         <div
           className={`flex flex-col rounded-xl border bg-white p-1.5 transition-colors duration-150 ease-unslop dark:bg-[#1c1a18] sm:p-2 ${
             attachedFiles.length > 0 ? 'gap-1.5 sm:gap-2' : ''
@@ -309,6 +341,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </div>
         </div>
       </form>
+
+      <ThinkingModeModal
+        isOpen={isThinkingModalOpen}
+        value={thinkingMode}
+        onSelect={(mode) => onChangeThinkingMode?.(mode)}
+        onClose={() => setIsThinkingModalOpen(false)}
+      />
     </div>
   );
 };

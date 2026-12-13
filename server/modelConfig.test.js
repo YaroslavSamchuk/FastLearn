@@ -107,6 +107,12 @@ test('uses supported thinking settings for Gemma 4 and legacy Gemini models', ()
   assert.deepEqual(getThinkingConfig('gemini-3-pro-preview'), { thinkingLevel: 'medium' });
   assert.deepEqual(getThinkingConfig('gemma-4-26b-a4b-it'), { thinkingLevel: 'minimal' });
   assert.deepEqual(getThinkingConfig('gemma-4-31b-it'), { thinkingLevel: 'minimal' });
+  assert.deepEqual(getThinkingConfig('gemini-3.5-flash-lite', 'minimal'), { thinkingLevel: 'minimal' });
+  assert.deepEqual(getThinkingConfig('gemini-3.5-flash-lite', 'high'), { thinkingLevel: 'high' });
+  assert.deepEqual(getThinkingConfig('gemma-4-31b-it', 'medium'), { thinkingLevel: 'minimal' });
+  assert.deepEqual(getThinkingConfig('gemma-4-31b-it', 'high'), { thinkingLevel: 'high' });
+  assert.deepEqual(getThinkingConfig('gemini-2.5-flash', 'minimal'), { thinkingBudget: 0 });
+  assert.deepEqual(getThinkingConfig('gemini-2.5-flash', 'high'), { thinkingBudget: 12288 });
 });
 
 test('uses minimal or supported low thinking for low-latency translation and title calls', () => {
@@ -187,13 +193,18 @@ test('builds i+1 adaptive coaching, level-tracking memory, and proactive search 
   assert.match(buildPrimingAcknowledgement('en'), /i\+1/);
 });
 
-test('exposes valid Gemini functionDeclarations for all search and memory tools', () => {
+test('exposes valid Gemini functionDeclarations for all search, file vault, and memory tools', () => {
   const names = ALL_TOOL_DECLARATIONS.map((tool) => tool.name);
   assert.equal(SEARCH_TOOL_DECLARATIONS.length, 7);
   for (const expected of [
     'save_memory',
     'update_memory',
     'forget_memory',
+    'list_chat_files',
+    'search_file_chunks',
+    'read_file_lines',
+    'recall_file',
+    'search_past_chats',
     'web_search',
     'media_search',
     'wiki_search',

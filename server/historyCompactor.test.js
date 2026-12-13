@@ -3,13 +3,16 @@ import test from 'node:test';
 import {
   appendRecoveredSearchEvidenceToTurns,
   buildChatContextTurns,
+  buildChatMemoryContextBlock,
   compactActiveContentsToolHistory,
   compactMessagesSources,
   extractSearchDigest,
   formatAssistantContextWithSources,
   formatMessageTimestamp,
+  mergeChatMemory,
   sanitizeAttachmentMeta,
-  sanitizeAttachmentPayloads
+  sanitizeAttachmentPayloads,
+  selectDynamicChatMemories
 } from './historyCompactor.js';
 
 test('extracts deduplicated compact sources capped at 15 items', () => {
@@ -52,7 +55,7 @@ test('keeps notes on latest 2 assistant turns and compacts older messages to sit
   assert.equal(compacted[1].sources[0].note, 'Mid note');
   assert.equal(compacted[2].sources[0].note, 'Recent note');
 
-  assert.match(formatAssistantContextWithSources('Old', history[0].sources, 3), /\[Earlier sources: github\.com \(Repo A\)\]/);
+  assert.match(formatAssistantContextWithSources('Old', history[0].sources, 4), /\[Earlier sources.*: github\.com \(Repo A\)\]/);
   assert.match(formatAssistantContextWithSources('New', history[2].sources, 1), /\[Checked sources: en\.wikipedia\.org — Denmark: Recent note\]/);
 });
 
@@ -113,8 +116,8 @@ test('keeps latest 2 tool-response turns uncompacted, shrinks older rounds conse
   assert.match(recoveredSingle[0].parts[1].text, /Search server HTTP 403/);
 });
 
-test('keeps 21-message history window, drops orphan leading assistant turn, and formats timestamps', () => {
-  const history = Array.from({ length: 25 }, (_, i) => ({
+test('keeps 41-message history window (20 exchanges), drops orphan leading assistant turn, and formats timestamps', () => {
+  const history = Array.from({ length: 45 }, (_, i) => ({
     role: i % 2 === 0 ? 'user' : 'assistant',
     content: `Message ${i + 1}`,
     createdAt: `2026-11-27T10:${String(i).padStart(2, '0')}:00.000Z`
@@ -126,29 +129,33 @@ test('keeps 21-message history window, drops orphan leading assistant turn, and 
     lockLatestMessage: (text) => `LOCKED\n${text}`
   });
 
-  assert.equal(turns.length, 21);
+  assert.equal(turns.length, 41);
   assert.equal(turns[0].role, 'user');
   assert.match(turns[0].parts[0].text, /^\[Fri 2026-11-27 11:04 (GMT\+1|CET)\]\nMessage 5$/);
-  assert.match(turns[20].parts[0].text, /^LOCKED\n\[Fri 2026-11-27 11:24 (GMT\+1|CET)\]\nMessage 25$/);
+  assert.match(turns[40].parts[0].text, /^LOCKED\n\[Fri 2026-11-27 11:44 (GMT\+1|CET)\]\nMessage 45$/);
   assert.equal(formatMessageTimestamp('2026-11-27T11:17:00.000Z', 'Invalid/Zone'), '[Fri 2026-11-27 11:17 UTC]');
 
   // When an even slice leaves a leading assistant turn, strip it so history starts with user.
   const evenSliceTurns = buildChatContextTurns(history, {
     language: 'da',
     timeZone: 'UTC',
-    maxMessages: 20
+    maxMessages: 40
   });
   assert.equal(evenSliceTurns[0].role, 'user');
-  assert.equal(evenSliceTurns.length, 19);
+  assert.equal(evenSliceTurns.length, 39);
 
-  // Sources older than 5 assistant replies are omitted to avoid stale source clutter.
+  // Detailed web sources last 3 turns; turns 4..6 keep brief breadcrumbs; >6 turns back are pruned.
+  assert.match(
+    formatAssistantContextWithSources('Recent 5', [{ site: 'example.com', title: 'Kept' }], 5),
+    /Earlier sources.*example\.com \(Kept\)/
+  );
   assert.equal(
-    formatAssistantContextWithSources('Very old', [{ site: 'example.com', title: 'Old' }], 6),
-    'Very old'
+    formatAssistantContextWithSources('Older than 6', [{ site: 'example.com', title: 'Old' }], 7),
+    'Older than 6'
   );
 });
 
-test('sanitizes attachments and preserves inlineData only on the latest 2 attachment-bearing turns', () => {
+test('sanitizes attachments and preserves inlineData on the latest 4 attachment-bearing turns', () => {
   const cleanedPayloads = sanitizeAttachmentPayloads([
     { name: 'shot1.png', mimeType: 'image/png', size: 1024, dataBase64: 'QUJDRA==' },
     { name: 'notes.txt', mimeType: 'text/plain', size: 12, textContent: 'Hej verden' },
@@ -168,21 +175,33 @@ test('sanitizes attachments and preserves inlineData only on the latest 2 attach
     [
       {
         role: 'user',
-        content: 'Old screen',
-        attachments: [{ name: 'old.png', mimeType: 'image/png', size: 100, dataBase64: 'QUJD' }]
+        content: 'Turn 1 screen',
+        attachments: [{ name: 't1.png', mimeType: 'image/png', size: 100, dataBase64: 'QQ==' }]
       },
       { role: 'assistant', content: 'Ok 1' },
       {
         role: 'user',
-        content: 'Mid screen',
-        attachments: [{ name: 'mid.png', mimeType: 'image/png', size: 100, dataBase64: 'REVG' }]
+        content: 'Turn 2 screen',
+        attachments: [{ name: 't2.png', mimeType: 'image/png', size: 100, dataBase64: 'Qg==' }]
       },
       { role: 'assistant', content: 'Ok 2' },
       {
         role: 'user',
+        content: 'Turn 3 screen',
+        attachments: [{ name: 't3.png', mimeType: 'image/png', size: 100, dataBase64: 'Qw==' }]
+      },
+      { role: 'assistant', content: 'Ok 3' },
+      {
+        role: 'user',
+        content: 'Turn 4 screen',
+        attachments: [{ name: 't4.png', mimeType: 'image/png', size: 100, dataBase64: 'RA==' }]
+      },
+      { role: 'assistant', content: 'Ok 4' },
+      {
+        role: 'user',
         content: '',
         attachments: [
-          { name: 'new.png', mimeType: 'image/png', size: 100, dataBase64: 'R0hJ' },
+          { name: 't5.png', mimeType: 'image/png', size: 100, dataBase64: 'RQ==' },
           { name: 'spec.md', mimeType: 'text/markdown', size: 25, textContent: '# Spec' }
         ]
       }
@@ -190,13 +209,72 @@ test('sanitizes attachments and preserves inlineData only on the latest 2 attach
     { language: 'da', timeZone: 'UTC' }
   );
 
-  // Oldest attachment turn drops binary inlineData and leaves filename note.
+  // Oldest (5th back) drops binary inlineData while retaining filename note.
   assert.equal(turns[0].parts.length, 1);
-  assert.match(turns[0].parts[0].text, /Earlier attached files: old\.png/);
+  assert.match(turns[0].parts[0].text, /Earlier attached files: t1\.png/);
 
-  // Latest 2 attachment-bearing turns retain inlineData.
-  assert.deepEqual(turns[2].parts[1], { inlineData: { mimeType: 'image/png', data: 'REVG' } });
-  assert.match(turns[4].parts[0].text, /User attached new\.png, spec\.md/);
-  assert.deepEqual(turns[4].parts[1], { inlineData: { mimeType: 'image/png', data: 'R0hJ' } });
-  assert.match(turns[4].parts[2].text, /\[Attached file: spec\.md \(text\/markdown\)\]\n# Spec/);
+  // Latest 4 attachment-bearing turns retain inlineData.
+  assert.deepEqual(turns[2].parts[1], { inlineData: { mimeType: 'image/png', data: 'Qg==' } });
+  assert.deepEqual(turns[4].parts[1], { inlineData: { mimeType: 'image/png', data: 'Qw==' } });
+  assert.deepEqual(turns[6].parts[1], { inlineData: { mimeType: 'image/png', data: 'RA==' } });
+  assert.match(turns[8].parts[0].text, /User attached t5\.png, spec\.md/);
+  assert.deepEqual(turns[8].parts[1], { inlineData: { mimeType: 'image/png', data: 'RQ==' } });
+  assert.match(turns[8].parts[2].text, /\[Attached file: spec\.md \(text\/markdown\)\]\n# Spec/);
+});
+
+test('dynamically recalls older files/pages by relevance and merges rolling summaries across 40+ turns', () => {
+  const notes = Array.from({ length: 18 }, (_, i) => ({
+    id: `n_${i + 1}`,
+    kind: i === 2 ? 'file' : 'page',
+    title: i === 2 ? 'tencent_hy4_benchmark.png' : `Article ${i + 1}`,
+    summary: i === 2 ? 'Tencent Hy4 scored 35 Intelligence Index, 90 tok/s, 90s latency.' : `Unrelated topic ${i + 1}`,
+    url: i === 2 ? undefined : `https://example.com/${i + 1}`,
+    createdAt: `2026-12-01T10:${String(i).padStart(2, '0')}:00.000Z`,
+    pinned: i === 2
+  }));
+
+  const selected = selectDynamicChatMemories(notes, 'Hvad var tallet i tencent_hy4_benchmark.png?', 6);
+  assert.equal(selected.some((n) => n.title === 'tencent_hy4_benchmark.png'), true);
+
+  const merged = mergeChatMemory(
+    {
+      rollingSummary: 'Earlier: discussed Danish V2 word order.',
+      compactedThroughCount: 12,
+      notes: [notes[2]]
+    },
+    {
+      rollingSummary: 'Earlier: discussed Danish V2 word order and Tencent Hy4 benchmark.',
+      compactedThroughCount: 24,
+      notes: [
+        {
+          id: 'new_page',
+          kind: 'page',
+          title: 'Artificial Analysis',
+          url: 'https://artificialanalysis.ai',
+          summary: 'DeepSeek V4.1 index 32.',
+          createdAt: '2026-12-02T12:00:00.000Z'
+        }
+      ]
+    }
+  );
+
+  assert.equal(merged.compactedThroughCount, 24);
+  assert.equal(merged.notes.length, 2);
+  const block = buildChatMemoryContextBlock(merged, 'tencent_hy4_benchmark.png');
+  assert.match(block, /EARLIER CONVERSATION SUMMARY/);
+  assert.match(block, /tencent_hy4_benchmark\.png/);
+  assert.match(block, /Artificial Analysis/);
+
+  // Flooding with > 8 websites never evicts pinned files.
+  const pageFlood = Array.from({ length: 14 }, (_, i) => ({
+    id: `flood_${i}`,
+    kind: 'page',
+    title: `Site ${i}`,
+    url: `https://site${i}.example.com`,
+    summary: `Summary ${i}`,
+    createdAt: `2026-12-03T10:${String(i).padStart(2, '0')}:00.000Z`
+  }));
+  const flooded = mergeChatMemory(merged, { notes: pageFlood });
+  assert.equal(flooded.notes.filter((n) => n.kind === 'page').length, 8);
+  assert.equal(flooded.notes.some((n) => n.title === 'tencent_hy4_benchmark.png'), true);
 });

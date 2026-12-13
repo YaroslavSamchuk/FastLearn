@@ -189,6 +189,15 @@ test('applies 4k reasoning token cap on OpenRouter and medium effort on Groq/Cer
   assert.deepEqual(getOpenAIReasoningParams('groq', 'qwen/qwen3.8-27b', 'fast'), {
     reasoning_effort: 'low'
   });
+  assert.deepEqual(getOpenAIReasoningParams('groq', 'qwen/qwen3.8-27b', 'chat', 'minimal'), {
+    reasoning_effort: 'low'
+  });
+  assert.deepEqual(getOpenAIReasoningParams('groq', 'qwen/qwen3.8-27b', 'chat', 'high'), {
+    reasoning_effort: 'high'
+  });
+  assert.deepEqual(getOpenAIReasoningParams('openrouter', 'google/gemma-4-31b-it:free', 'chat', 'high'), {
+    reasoning: { max_tokens: 8192, exclude: true }
+  });
   assert.deepEqual(getOpenAIReasoningParams('groq', 'llama-3.3-70b-versatile', 'chat'), {});
 });
 

@@ -42,7 +42,8 @@ export function stripThinkingTags(rawText: string): string;
 export function getOpenAIReasoningParams(
   providerId: string,
   model: string,
-  mode?: 'chat' | 'fast'
+  mode?: 'chat' | 'fast',
+  thinkingMode?: 'auto' | 'minimal' | 'medium' | 'high' | string
 ): Record<string, unknown>;
 
 export function runOpenAIChatCompletion(options: {
@@ -51,6 +52,7 @@ export function runOpenAIChatCompletion(options: {
   contextTurns: Array<{ role: string; parts: GeminiPart[] }>;
   toolDeclarations?: Array<{ name: string; description?: string; parameters?: Record<string, unknown> }>;
   enableTools?: boolean;
+  thinkingMode?: 'auto' | 'minimal' | 'medium' | 'high' | string;
   searchConfig?: {
     servers?: string[];
     apiKey?: string;
@@ -63,6 +65,10 @@ export function runOpenAIChatCompletion(options: {
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   onMemoryTool?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+  onFileTool?: (name: string, args: Record<string, unknown>) => Promise<{
+    result: Record<string, unknown>;
+    recalledMediaParts?: GeminiPart[];
+  }>;
   onSearch?: (event: { tools: string[] }) => void;
   onSources?: (sources: CompactSource[]) => void;
   onStatus?: (status: {

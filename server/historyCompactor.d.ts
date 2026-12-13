@@ -10,12 +10,32 @@ export const MAX_ATTACHMENT_TEXT_CHARS: number;
 export const MAX_ATTACHMENT_BASE64_CHARS: number;
 export const MAX_ATTACHMENT_PREVIEW_CHARS: number;
 export const MAX_BINARY_ATTACHMENT_TURNS: number;
+export const MAX_CHAT_MEMORY_NOTES: number;
+export const MAX_CHAT_PAGE_NOTES: number;
+export const MAX_CHAT_MEMORY_SUMMARY_CHARS: number;
+export const MAX_ROLLING_SUMMARY_CHARS: number;
 
 export interface CompactSource {
   site: string;
   title: string;
   url?: string;
   note?: string;
+}
+
+export interface ChatMemoryNote {
+  id: string;
+  kind: 'file' | 'page' | 'fact';
+  title: string;
+  summary: string;
+  url?: string;
+  createdAt: string;
+  pinned?: boolean;
+}
+
+export interface ChatContextMemory {
+  rollingSummary?: string;
+  compactedThroughCount?: number;
+  notes: ChatMemoryNote[];
 }
 
 export interface ChatAttachmentMeta {
@@ -40,6 +60,10 @@ export interface GeminiPart {
   inlineData?: {
     mimeType: string;
     data: string;
+  };
+  fileData?: {
+    mimeType: string;
+    fileUri: string;
   };
 }
 
@@ -90,3 +114,11 @@ export function compactEarlierRoundToolResult(result: unknown): unknown;
 export function compactActiveContentsToolHistory<T>(activeContents: T[], keepLatestTurns?: number): T[];
 export function buildRecoveredSearchContext(allSearchResults: unknown[], maxChars?: number): string;
 export function appendRecoveredSearchEvidenceToTurns<T>(turns: T[], allSearchResults: unknown[]): T[];
+export function sanitizeChatMemory(rawMemory: unknown): ChatContextMemory;
+export function mergeChatMemory(existingRaw: unknown, updateRaw: unknown): ChatContextMemory;
+export function selectDynamicChatMemories(
+  notes: ChatMemoryNote[],
+  queryText?: string,
+  maxItems?: number
+): ChatMemoryNote[];
+export function buildChatMemoryContextBlock(chatMemory: unknown, queryText?: string): string;

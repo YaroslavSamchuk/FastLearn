@@ -1,6 +1,11 @@
 export const MAX_FACT_CHARS = 200;
 export const MAX_FACTS_PER_SCOPE = 100;
 export const MAX_CHAT_THINKING_TOKENS = 4096;
+export const THINKING_MODES = ['auto', 'minimal', 'medium', 'high'];
+
+export function normalizeThinkingMode(mode) {
+  return mode === 'minimal' || mode === 'medium' || mode === 'high' ? mode : 'auto';
+}
 export const DEFAULT_GEMINI_MODEL_LIST = [
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
@@ -152,8 +157,41 @@ export function getFastModelCandidates(models = DEFAULT_GEMINI_MODEL_LIST, limit
     .slice(0, Math.max(1, limit));
 }
 
-export function getThinkingConfig(model) {
+export function getThinkingConfig(model, thinkingMode = 'auto') {
   const normalized = String(model ?? '').toLowerCase();
+  const mode = normalizeThinkingMode(thinkingMode);
+
+  if (mode === 'minimal') {
+    if (normalized.includes('gemini-2.5')) {
+      return { thinkingBudget: 0 };
+    }
+    if (
+      normalized === 'gemini-flash-lite-latest' ||
+      normalized === 'gemini-flash-latest' ||
+      /^gemini-3(?:[.-]|$)/.test(normalized) ||
+      /^gemini-4(?:[.-]|$)/.test(normalized) ||
+      /^gemma-4(?:[.-]|$)/.test(normalized)
+    ) {
+      return { thinkingLevel: 'minimal' };
+    }
+    return null;
+  }
+
+  if (mode === 'high') {
+    if (normalized.includes('gemini-2.5') || /^gemini-3-flash-preview(?:-|$)/.test(normalized)) {
+      return { thinkingBudget: 12288 };
+    }
+    if (
+      normalized === 'gemini-flash-lite-latest' ||
+      normalized === 'gemini-flash-latest' ||
+      /^gemini-3(?:[.-]|$)/.test(normalized) ||
+      /^gemini-4(?:[.-]|$)/.test(normalized) ||
+      /^gemma-4(?:[.-]|$)/.test(normalized)
+    ) {
+      return { thinkingLevel: 'high' };
+    }
+    return null;
+  }
 
   if (normalized.includes('gemini-2.5')) {
     return { thinkingBudget: 4096 };
@@ -212,14 +250,16 @@ export function getModelRoundTimeoutMs(
   model,
   round = 0,
   hasMoreModels = false,
-  hasBinaryAttachments = false
+  hasBinaryAttachments = false,
+  thinkingMode = 'auto'
 ) {
   const isGemma = /^gemma-4(?:[.-]|$)/i.test(String(model ?? ''));
+  const highBoost = normalizeThinkingMode(thinkingMode) === 'high' ? 10_000 : 0;
   if (round === 0) {
-    if (hasBinaryAttachments) return isGemma && hasMoreModels ? 15_000 : 22_000;
-    return isGemma && hasMoreModels ? 12_000 : 20_000;
+    if (hasBinaryAttachments) return (isGemma && hasMoreModels ? 15_000 : 22_000) + highBoost;
+    return (isGemma && hasMoreModels ? 12_000 : 20_000) + highBoost;
   }
-  return isGemma && hasMoreModels ? 22_000 : 32_000;
+  return (isGemma && hasMoreModels ? 22_000 : 32_000) + highBoost;
 }
 
 export function getChatLanguageInstruction(language) {
@@ -479,8 +519,74 @@ export const SEARCH_TOOL_DECLARATIONS = [
   }
 ];
 
+export const CHAT_FILE_TOOL_DECLARATIONS = [
+  {
+    name: 'list_chat_files',
+    description:
+      'List every file ever uploaded in this conversation (verbatim text files, code, logs, PDFs, images, audio), including line counts and summaries, even from 40+ messages ago.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {}
+    }
+  },
+  {
+    name: 'search_file_chunks',
+    description:
+      'Search inside verbatim unmodified uploaded text/code/log/CSV/JSON files in this chat using exact + semantic chunk matching. Returns exact line ranges and unmodified file text.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: { type: 'STRING', description: 'Exact phrase, symbol, keyword, or question to locate in the uploaded file(s).' },
+        file: { type: 'STRING', description: 'Optional exact or partial file name or file id to restrict search.' }
+      },
+      required: ['query']
+    }
+  },
+  {
+    name: 'read_file_lines',
+    description:
+      'Read an exact verbatim range of lines (unmodified and untruncated) from any uploaded text/code/data file in this conversation.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        file: { type: 'STRING', description: 'File name, file id, or #index from list_chat_files.' },
+        start_line: { type: 'INTEGER', description: '1-based start line number (default 1).' },
+        end_line: { type: 'INTEGER', description: '1-based inclusive end line number (default start_line + 119).' },
+        char_offset: { type: 'INTEGER', description: 'Character offset for single-line minified files (default 0).' }
+      },
+      required: ['file']
+    }
+  },
+  {
+    name: 'recall_file',
+    description:
+      'Pull an earlier image, screenshot, PDF, audio, or file from 5–40+ messages ago directly back into view in original unmodified fidelity when referenced by filename, ordinal ("first file"), or topic.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        target: { type: 'STRING', description: 'File name, file id, ordinal ("first", "last"), or description of the earlier file.' }
+      },
+      required: ['target']
+    }
+  },
+  {
+    name: 'search_past_chats',
+    description:
+      'Search summaries, saved file notes, and page breadcrumbs from the user\'s other previous conversations when the user asks about something discussed in an earlier chat.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: { type: 'STRING', description: 'Topic, file name, keyword, or question from another past chat.' },
+        all_languages: { type: 'BOOLEAN', description: 'Search across both Danish and English chats (default false).' }
+      },
+      required: ['query']
+    }
+  }
+];
+
 export const ALL_TOOL_DECLARATIONS = [
   ...MEMORY_TOOL_DECLARATIONS,
+  ...CHAT_FILE_TOOL_DECLARATIONS,
   ...SEARCH_TOOL_DECLARATIONS
 ];
 
@@ -568,7 +674,13 @@ The UI tucks optional coaching lines into clean collapsible pills *above* the ma
 - When the user shares any link (http:// or https://) or asks if you can open/read links: NEVER reply with boilerplate like "I cannot open a browser like a human" or "if you give me a link"—immediately read it with \`fetch_url\` (or use the page content already fetched in this turn) and report ONLY what the page actually says. If fetching failed, state honestly what could not be loaded instead of guessing.`
 };
 
-export function buildSystemPrompt(language = 'da', userMemories = null, enableTools = true) {
+export function buildSystemPrompt(
+  language = 'da',
+  userMemories = null,
+  enableTools = true,
+  chatMemoryBlock = '',
+  chatFilesBlock = ''
+) {
   const targetLanguage = language === 'da' ? 'Danish' : 'English';
   let prompt = BASE_PROMPTS[language] || BASE_PROMPTS.en;
 
@@ -584,6 +696,14 @@ export function buildSystemPrompt(language = 'da', userMemories = null, enableTo
     }
     prompt +=
       'Use these facts to personalize topics and anchor the learner\'s starting level (i), pacing, and recurring trouble spots. If live messages in this chat sound simpler than a saved level note, match the simpler observed level instead of jumping ahead. Never fabricate details outside memory or chat.';
+  }
+
+  if (typeof chatMemoryBlock === 'string' && chatMemoryBlock.trim()) {
+    prompt += `\n\n=== ACTIVE CHAT ARTIFACT & LONG-TERM CONTEXT MEMORY ===\n${chatMemoryBlock.trim()}\nUse these remembered files, pages, and earlier conversation facts accurately even when they came from 20–40+ messages earlier.`;
+  }
+
+  if (typeof chatFilesBlock === 'string' && chatFilesBlock.trim()) {
+    prompt += `\n\n${chatFilesBlock.trim()}`;
   }
 
   if (enableTools) {
@@ -612,7 +732,12 @@ Rules when using search tools:
 - EXACT NUMBERS, FILE SIZES & SPECS RULE: When asked for an exact file size, quantization size (e.g. IQ3_XS, Q4_K_M), benchmark, or technical spec, NEVER guess or estimate from generic 7B/8B rules of thumb. If search snippets only identify the repository or page without showing the exact file size table, call \`fetch_url\` on the exact HuggingFace/GitHub page (or \`/tree/main\` / \`https://huggingface.co/api/models/<owner>/<repo>/tree/main\`) to read the actual file list. If the exact figure still does not appear in tool results, state honestly what was missing instead of inventing a number.
 - USER-SHARED LINKS RULE: Whenever the user's message includes ANY public \`http://\` or \`https://\` link (or asks whether you can open links/pages), ALWAYS read that exact URL via \`fetch_url\` unless its content is already attached below in this turn. Answer strictly from the fetched page content—never guess page descriptions or model types from memory, and never say "I cannot open a browser like a human".
 - Keep your reply natural and easy to listen to: refer to sources naturally by publication or site name (e.g. Wikipedia, GitHub, Reddit, BBC) and avoid pasting raw URLs unless the user specifically asks for links.
-- Never invent or extrapolate facts beyond what the tools returned.`;
+- Never invent or extrapolate facts beyond what the tools returned.
+
+=== CHAT FILE VAULT & CROSS-CHAT MEMORY TOOLS ===
+- All uploaded files stay stored verbatim for the entire chat: call \`list_chat_files\`, \`search_file_chunks\`, \`read_file_lines\`, or \`recall_file\` BEFORE answering whenever the user refers to an earlier screenshot, PDF, code file, or document (even without naming the file!).
+- Detailed excerpts from opened websites are pruned after 3–4 messages leaving compact search breadcrumbs—whenever old web details are missing, simply call \`web_search\` or \`fetch_url\` again for fresh live content.
+- Call \`search_past_chats\` whenever the user asks about something discussed or attached in another earlier chat.`;
   }
 
   return prompt;

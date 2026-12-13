@@ -7,7 +7,8 @@ export const storageKeys = {
   user: 'fastlearn_user',
   data: 'fastlearn.data.v2',
   pendingGoogleLogin: 'fastlearn.oauth.pending',
-  pwaInstallDismissed: 'fastlearn.pwa.dismissed'
+  pwaInstallDismissed: 'fastlearn.pwa.dismissed',
+  thinkingMode: 'fastlearn.thinking_mode.v1'
 } as const;
 
 function hasLocalStorage(): boolean {

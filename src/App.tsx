@@ -2,18 +2,30 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Chat,
+  ChatAttachmentMeta,
   ChatAttachmentPayload,
+  ChatContextMemory,
+  ChatFileVaultPayload,
   ChatTurn,
+  IssuedFileRefEvent,
   Language,
   MemoryToolEvent,
   Message,
   PlaybackSpeedsTuple,
   Quota,
+  ThinkingMode,
   User,
   UserMemories
 } from './types.ts';
 import { Header } from './components/Header.tsx';
-import { MAX_CHAT_HISTORY_MESSAGES, compactMessagesSources } from '../server/historyCompactor.js';
+import {
+  MAX_BINARY_ATTACHMENT_TURNS,
+  MAX_CHAT_HISTORY_MESSAGES,
+  compactMessagesSources,
+  mergeChatMemory
+} from '../server/historyCompactor.js';
+import { MAX_CHAT_VAULT_FILES } from '../server/fileVault.js';
+import { normalizeThinkingMode } from '../server/modelConfig.js';
 import { ChatStream } from './components/ChatStream.tsx';
 import {
   createInitialWaitingState,
@@ -62,6 +74,12 @@ import {
 } from './lib/data.ts';
 import { log } from './lib/logger.ts';
 import { readString, storageKeys, writeString } from './lib/storage.ts';
+import {
+  deleteChatCachedAttachments,
+  loadCachedAttachment,
+  saveAttachmentGeminiRefs,
+  saveCachedAttachment
+} from './lib/attachmentCache.ts';
 import { loadSpeechAudio } from './lib/speechAudioCache.ts';
 import { SPEECH_PLAYBACK_SPEEDS, toSpeechText } from './lib/speech.ts';
 import {
@@ -154,6 +172,9 @@ const AppContent: React.FC = () => {
   const [authChecked, setAuthChecked] = useState(false);
   const [data, setData] = useState(() => createDefaultData());
   const [currentLanguage, setCurrentLanguage] = useState<Language>(() => user?.currentLanguage ?? 'da');
+  const [thinkingMode, setThinkingMode] = useState<ThinkingMode>(() =>
+    normalizeThinkingMode(readString(storageKeys.thinkingMode))
+  );
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const playbackSpeedRef = useRef(playbackSpeed);
   playbackSpeedRef.current = playbackSpeed;
@@ -264,6 +285,7 @@ const AppContent: React.FC = () => {
       void saveWorkspace({
         theme,
         currentLanguage,
+        thinkingMode,
         voices: data.voices,
         playbackSpeeds: data.playbackSpeeds,
         chats: data.chats,
@@ -276,7 +298,7 @@ const AppContent: React.FC = () => {
       });
     }, 300);
     return () => window.clearTimeout(timeout);
-  }, [user, theme, currentLanguage, data]);
+  }, [user, theme, currentLanguage, thinkingMode, data]);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -351,6 +373,11 @@ const AppContent: React.FC = () => {
 
         skipNextWorkspaceSaveRef.current = true;
         setTheme(workspace.theme === 'light' ? 'light' : 'dark');
+        if (workspace.thinkingMode) {
+          const syncedMode = normalizeThinkingMode(workspace.thinkingMode);
+          setThinkingMode(syncedMode);
+          writeString(storageKeys.thinkingMode, syncedMode);
+        }
         setData({
           ownerId: sessionUser.id,
           chats,
@@ -695,9 +722,31 @@ const AppContent: React.FC = () => {
       };
     });
 
+    void deleteChatCachedAttachments(chatId);
     showToast('Діалог видалено', 'info');
     log.info('chat', 'Chat deleted', { chatId, replacement: replacement?._id ?? null });
   };
+
+  const handleDeleteChatMemoryNote = useCallback(
+    (chatId: string, noteId: string) => {
+      setData((previous) => ({
+        ...previous,
+        chats: previous.chats.map((chat) => {
+          if (chat._id !== chatId || !chat.memory) return chat;
+          return {
+            ...chat,
+            memory: {
+              ...chat.memory,
+              notes: chat.memory.notes.filter((note) => note.id !== noteId)
+            }
+          };
+        })
+      }));
+      haptic.tap();
+      showToast('Запис пам’яті діалогу видалено', 'info');
+    },
+    [showToast]
+  );
 
   const ensureChatId = (): string | null => {
     if (activeChatId) return activeChatId;
@@ -711,6 +760,16 @@ const AppContent: React.FC = () => {
     log.info('chat', 'Created a chat on demand', { chatId: chat._id });
     return chat._id;
   };
+
+  const handleThinkingModeChange = useCallback(
+    (nextMode: ThinkingMode) => {
+      const normalized = normalizeThinkingMode(nextMode);
+      setThinkingMode(normalized);
+      writeString(storageKeys.thinkingMode, normalized);
+      log.info('settings', 'Thinking mode updated', { thinkingMode: normalized });
+    },
+    []
+  );
 
   const handleAbortSending = useCallback(() => {
     abortRef.current?.abort();
@@ -733,7 +792,20 @@ const AppContent: React.FC = () => {
             [activeChatId]: trimmed
           },
           chats: previous.chats.map((chat) =>
-            chat._id === activeChatId ? { ...chat, updatedAt: new Date().toISOString() } : chat
+            chat._id === activeChatId
+              ? {
+                  ...chat,
+                  updatedAt: new Date().toISOString(),
+                  ...(chat.memory?.compactedThroughCount !== undefined
+                    ? {
+                        memory: {
+                          ...chat.memory,
+                          compactedThroughCount: Math.min(chat.memory.compactedThroughCount, index + 1)
+                        }
+                      }
+                    : {})
+                }
+              : chat
           )
         };
       });
@@ -793,31 +865,184 @@ const AppContent: React.FC = () => {
     if (userMessage._id && attachmentPayloads.length > 0) {
       sessionAttachmentsRef.current.set(userMessage._id, attachmentPayloads);
     }
+    if (prepared.items.length > 0) {
+      void Promise.all(
+        prepared.items.map((item) => saveCachedAttachment(item.meta.id, chatId, item.payload))
+      );
+    }
 
-    const rawWindow = [...(data.messages[chatId] ?? []), userMessage].slice(-MAX_CHAT_HISTORY_MESSAGES);
-    let attachmentTurnsRemaining = 2;
-    const includeAttachmentsAt = new Array(rawWindow.length).fill(false);
+    const hydrateMetaList = async (
+      metaList: ChatAttachmentMeta[],
+      cachedList: ChatAttachmentPayload[] | undefined,
+      binaryAllowed: boolean
+    ): Promise<ChatAttachmentPayload[]> => {
+      const resolved: ChatAttachmentPayload[] = [];
+      for (let idx = 0; idx < metaList.length; idx += 1) {
+        const meta = metaList[idx];
+        const candidate =
+          (await loadCachedAttachment(meta.id)) ??
+          cachedList?.[idx] ??
+          payloadFromMetaFallback(meta);
+        if (!candidate) continue;
+        if (candidate.textContent || binaryAllowed) {
+          resolved.push(candidate);
+        }
+      }
+      return resolved;
+    };
+
+    const existingChatMessages = data.messages[chatId] ?? [];
+    const activeChatMemory = data.chats.find((chat) => chat._id === chatId)?.memory;
+    const allMessages = [...existingChatMessages, userMessage];
+    const windowStartIndex = Math.max(0, allMessages.length - MAX_CHAT_HISTORY_MESSAGES);
+    const rawWindow = allMessages.slice(windowStartIndex);
+
+    let binaryTurnsRemaining = MAX_BINARY_ATTACHMENT_TURNS;
+    const allowBinaryAt = new Array(rawWindow.length).fill(false);
     for (let i = rawWindow.length - 1; i >= 0; i -= 1) {
       const msg = rawWindow[i];
-      if (msg?.role === 'user' && msg.attachments && msg.attachments.length > 0 && attachmentTurnsRemaining > 0) {
-        includeAttachmentsAt[i] = true;
-        attachmentTurnsRemaining -= 1;
+      if (msg?.role === 'user' && msg.attachments && msg.attachments.length > 0 && binaryTurnsRemaining > 0) {
+        allowBinaryAt[i] = true;
+        binaryTurnsRemaining -= 1;
       }
     }
 
-    const history: ChatTurn[] = compactMessagesSources(
-      rawWindow.map((message, idx) => {
-        let turnAttachments: ChatAttachmentPayload[] | undefined;
-        if (includeAttachmentsAt[idx] && message.attachments && message.attachments.length > 0) {
-          const cached = message._id ? sessionAttachmentsRef.current.get(message._id) : undefined;
-          if (cached && cached.length > 0) {
-            turnAttachments = cached;
-          } else {
-            const reconstructed = message.attachments
-              .map(payloadFromMetaFallback)
-              .filter((item): item is ChatAttachmentPayload => item !== null);
-            if (reconstructed.length > 0) turnAttachments = reconstructed;
+    // Build chronological lossless Chat File Vault across ALL turns in this chat (turns 1..N)
+    // and score older archived files semantically & ordinally so even without naming a file
+    // after 40+ turns it is recalled verbatim.
+    const noteSummaryByTitle = new Map<string, string>();
+    for (const note of activeChatMemory?.notes ?? []) {
+      if (note.kind === 'file' && note.title && note.summary) {
+        noteSummaryByTitle.set(note.title.toLowerCase(), note.summary);
+      }
+    }
+
+    const olderAttachmentRecords: Array<{
+      meta: ChatAttachmentMeta;
+      msgIndex: number;
+      attIndex: number;
+      cached?: ChatAttachmentPayload;
+    }> = [];
+    for (let i = 0; i < allMessages.length; i += 1) {
+      const msg = allMessages[i];
+      if (msg?.role !== 'user' || !msg.attachments?.length) continue;
+      const msgCached = msg._id ? sessionAttachmentsRef.current.get(msg._id) : undefined;
+      for (let aIdx = 0; aIdx < msg.attachments.length; aIdx += 1) {
+        olderAttachmentRecords.push({
+          meta: msg.attachments[aIdx],
+          msgIndex: i,
+          attIndex: aIdx,
+          cached: msgCached?.[aIdx]
+        });
+      }
+    }
+
+    const rehydratedOlderPayloads: ChatAttachmentPayload[] = [];
+    if (windowStartIndex > 0 && text) {
+      const lowerText = text.toLowerCase();
+      const queryTokens = Array.from(
+        new Set(
+          lowerText
+            .split(/[^a-z0-9æøåа-яіїєґ._-]+/iu)
+            .map((t) => t.trim())
+            .filter((t) => t.length >= 4)
+        )
+      );
+      const asksAboutOlderFile =
+        /\b(файл|документ|скрін|скрин|зображен|картинк|фото|pdf|таблиц|чек|догов|попередн|перши|першо|други|трет|file|document|screenshot|image|photo|attachment|attached|chart|table|earlier|first)\b/iu.test(
+          lowerText
+        );
+      const wantsFirst = /\b(first|initial|earliest|перш[ийаеі]|початков)\b/iu.test(lowerText);
+      const wantsSecond = /\b(second|други[йае])\b/iu.test(lowerText);
+
+      const olderOutsideWindow = olderAttachmentRecords.filter((rec) => rec.msgIndex < windowStartIndex);
+      const seenNames = new Set(attachmentPayloads.map((att) => att.name.toLowerCase()));
+      const scoredOlder = olderOutsideWindow.map((rec, orderIdx) => {
+        const lowerName = rec.meta.name.toLowerCase();
+        const stem = lowerName.replace(/\.[^.]+$/, '');
+        let score = 0;
+        if (lowerText.includes(lowerName) || (stem.length >= 4 && lowerText.includes(stem))) {
+          score += 100;
+        }
+        const fileNote = (noteSummaryByTitle.get(lowerName) ?? rec.meta.textExcerpt ?? '').toLowerCase();
+        for (const tok of queryTokens) {
+          if (fileNote.includes(tok)) score += 18;
+        }
+        if (asksAboutOlderFile) {
+          if (wantsFirst && orderIdx === 0) score += 60;
+          else if (wantsSecond && orderIdx === 1) score += 60;
+          else if (score === 0 && olderOutsideWindow.length <= 3) score += 12;
+        }
+        return { rec, score, orderIdx };
+      });
+
+      scoredOlder.sort((a, b) => b.score - a.score || b.orderIdx - a.orderIdx);
+      for (const candidate of scoredOlder) {
+        if (rehydratedOlderPayloads.length >= 2) break;
+        if (candidate.score <= 0) continue;
+        const lowerName = candidate.rec.meta.name.toLowerCase();
+        if (seenNames.has(lowerName)) continue;
+        const restored =
+          (await loadCachedAttachment(candidate.rec.meta.id)) ??
+          candidate.rec.cached ??
+          payloadFromMetaFallback(candidate.rec.meta);
+        if (restored) {
+          seenNames.add(lowerName);
+          rehydratedOlderPayloads.push(restored);
+        }
+      }
+    }
+
+    const recentVaultEntries = olderAttachmentRecords.slice(-MAX_CHAT_VAULT_FILES);
+    const chatFiles: ChatFileVaultPayload[] = [];
+    let extraBinaryBudgetChars = 3_600_000;
+    for (const rec of recentVaultEntries) {
+      const payload =
+        (await loadCachedAttachment(rec.meta.id)) ??
+        rec.cached ??
+        payloadFromMetaFallback(rec.meta);
+      const inActiveWindow = rec.msgIndex >= windowStartIndex;
+      const inBinaryInlineWindow =
+        inActiveWindow && allowBinaryAt[rec.msgIndex - windowStartIndex];
+      const noteSummary =
+        noteSummaryByTitle.get(rec.meta.name.toLowerCase()) ?? rec.meta.textExcerpt;
+
+      let includeBase64: string | undefined;
+      if (!payload?.textContent && payload?.dataBase64) {
+        if (inBinaryInlineWindow || payload.dataBase64.length <= 450_000) {
+          if (inBinaryInlineWindow || payload.dataBase64.length <= extraBinaryBudgetChars) {
+            includeBase64 = payload.dataBase64;
+            if (!inBinaryInlineWindow) extraBinaryBudgetChars -= payload.dataBase64.length;
           }
+        } else if (rehydratedOlderPayloads.some((p) => p.name === rec.meta.name)) {
+          includeBase64 = payload.dataBase64;
+        }
+      }
+
+      chatFiles.push({
+        id: rec.meta.id,
+        name: rec.meta.name,
+        mimeType: payload?.mimeType ?? rec.meta.mimeType,
+        size: payload?.size ?? rec.meta.size,
+        createdAt: allMessages[rec.msgIndex]?.createdAt,
+        ...(noteSummary ? { summary: noteSummary } : {}),
+        inActiveWindow,
+        ...(payload?.textContent ? { textContent: payload.textContent } : {}),
+        ...(includeBase64 ? { dataBase64: includeBase64 } : {}),
+        ...(payload?.geminiRefs ? { geminiRefs: payload.geminiRefs } : {})
+      });
+    }
+
+    const historyTurns = await Promise.all(
+      rawWindow.map(async (message, idx) => {
+        let turnAttachments: ChatAttachmentPayload[] | undefined;
+        if (message.role === 'user' && message.attachments && message.attachments.length > 0) {
+          const cached = message._id ? sessionAttachmentsRef.current.get(message._id) : undefined;
+          const hydrated = await hydrateMetaList(message.attachments, cached, allowBinaryAt[idx]);
+          if (hydrated.length > 0) turnAttachments = hydrated;
+        }
+        if (idx === rawWindow.length - 1 && rehydratedOlderPayloads.length > 0) {
+          turnAttachments = [...(turnAttachments ?? []), ...rehydratedOlderPayloads].slice(0, 4);
         }
         return {
           role: message.role,
@@ -830,6 +1055,17 @@ const AppContent: React.FC = () => {
         };
       })
     );
+
+    const history: ChatTurn[] = compactMessagesSources(historyTurns);
+    const compactedThrough = activeChatMemory?.compactedThroughCount ?? 0;
+    const overflowMessages =
+      windowStartIndex - compactedThrough >= 2
+        ? allMessages.slice(compactedThrough, windowStartIndex).slice(-24).map((msg) => ({
+            role: msg.role,
+            content: msg.content,
+            ...(msg.attachments && msg.attachments.length > 0 ? { attachments: msg.attachments } : {})
+          }))
+        : [];
     const isFirstMessage = (data.messages[chatId]?.length ?? 0) === 0;
     const now = new Date().toISOString();
     const titleSeed = text || attachmentMeta.map((att) => att.name).join(', ');
@@ -888,6 +1124,11 @@ const AppContent: React.FC = () => {
         messages: history,
         language: currentLanguage,
         memories: data.memories,
+        chatMemory: activeChatMemory,
+        overflowMessages,
+        chatFiles,
+        activeChatId: chatId,
+        thinkingMode,
         signal: controller.signal,
         onText: setStreamingContent,
         onStatus: (status) => {
@@ -895,6 +1136,36 @@ const AppContent: React.FC = () => {
         },
         onSearch: (tools) => {
           log.info('search', 'AI invoked web/media search tools', { tools });
+        },
+        onFileRefs: (refs: IssuedFileRefEvent[]) => {
+          void saveAttachmentGeminiRefs(refs);
+          log.info('memory', 'Cached Gemini File URIs for chat vault', {
+            chatId,
+            count: refs.length
+          });
+        },
+        onChatMemory: (incomingMemory: ChatContextMemory) => {
+          setData((previous) => ({
+            ...previous,
+            chats: previous.chats.map((chat) =>
+              chat._id === chatId
+                ? {
+                    ...chat,
+                    memory: mergeChatMemory(chat.memory, {
+                      ...incomingMemory,
+                      ...(overflowMessages.length > 0
+                        ? { compactedThroughCount: windowStartIndex }
+                        : {})
+                    })
+                  }
+                : chat
+            )
+          }));
+          log.info('memory', 'Chat artifact & long-term memory updated', {
+            chatId,
+            notes: incomingMemory.notes.length,
+            hasSummary: Boolean(incomingMemory.rollingSummary)
+          });
         },
         onMemory: (event: MemoryToolEvent) => {
           setWaitingStatus((previous) =>
@@ -1133,6 +1404,8 @@ const AppContent: React.FC = () => {
           onDeleteChat={handleDeleteChat}
           onOpenSettings={handleOpenSettings}
           quota={visibleQuota}
+          activeChatMemory={activeChat?.memory}
+          onDeleteChatMemoryNote={handleDeleteChatMemoryNote}
           canInstallApp={canPromptInstall}
           showIosInstallHint={showIosHint}
           onInstallApp={() => {
@@ -1217,6 +1490,8 @@ const AppContent: React.FC = () => {
         onAbort={handleAbortSending}
         disabled={isSending}
         language={currentLanguage}
+        thinkingMode={thinkingMode}
+        onChangeThinkingMode={handleThinkingModeChange}
         remainingMessages={visibleQuota.remaining}
         dailyLimit={visibleQuota.limit}
         resetAt={visibleQuota.resetAt}

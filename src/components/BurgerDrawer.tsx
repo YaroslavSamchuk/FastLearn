@@ -1,6 +1,6 @@
 // language: TypeScript (React), file: src/components/BurgerDrawer.tsx, target: Web / Mobile Browser
 import React, { useEffect, useRef, useState } from 'react';
-import { User, Chat, Language, Quota } from '../types.ts';
+import { User, Chat, ChatContextMemory, Language, Quota } from '../types.ts';
 import {
   X,
   Plus,
@@ -12,7 +12,9 @@ import {
   Globe,
   ChevronDown,
   Download,
-  Share
+  Share,
+  FileText,
+  Bookmark
 } from 'lucide-react';
 import { haptic } from '../utils/haptics.ts';
 import { UserAvatar } from './UserAvatar.tsx';
@@ -35,6 +37,8 @@ interface BurgerDrawerProps {
   onDeleteChat: (chatId: string) => void;
   onOpenSettings: () => void;
   quota: Quota;
+  activeChatMemory?: ChatContextMemory;
+  onDeleteChatMemoryNote?: (chatId: string, noteId: string) => void;
   canInstallApp?: boolean;
   showIosInstallHint?: boolean;
   onInstallApp?: () => void;
@@ -65,6 +69,8 @@ export const BurgerDrawer: React.FC<BurgerDrawerProps> = ({
   onDeleteChat,
   onOpenSettings,
   quota,
+  activeChatMemory,
+  onDeleteChatMemoryNote,
   canInstallApp = false,
   showIosInstallHint = false,
   onInstallApp
@@ -360,6 +366,66 @@ export const BurgerDrawer: React.FC<BurgerDrawerProps> = ({
                   })
                 )}
               </div>
+
+              {activeChatId && activeChatMemory && (activeChatMemory.notes.length > 0 || activeChatMemory.rollingSummary) && (
+                <div className="mt-4 border-t border-black/[0.08] pt-3 dark:border-white/[0.08]">
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="text-[12px] font-medium text-[#736d65] dark:text-[#8a847c]">
+                      Пам’ять діалогу
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-[#736d65] dark:text-[#8a847c]">
+                      {activeChatMemory.notes.length}
+                    </span>
+                  </div>
+
+                  {activeChatMemory.rollingSummary && (
+                    <div className="mb-2 rounded-lg border border-black/[0.08] bg-white/70 px-2.5 py-2 text-[11.5px] leading-snug text-[#57534e] dark:border-white/[0.08] dark:bg-[#1c1a18] dark:text-[#a8a29a]">
+                      <span className="mb-0.5 block font-medium text-[#1c1917] dark:text-[#efede8]">
+                        Підсумок давніх повідомлень
+                      </span>
+                      <span className="line-clamp-3">{activeChatMemory.rollingSummary}</span>
+                    </div>
+                  )}
+
+                  {activeChatMemory.notes.length > 0 && (
+                    <div className="space-y-1.5">
+                      {activeChatMemory.notes.slice(0, 8).map((note) => (
+                        <div
+                          key={note.id}
+                          className="flex items-start gap-2 rounded-lg border border-black/[0.08] bg-white px-2 py-1.5 dark:border-white/[0.08] dark:bg-[#1c1a18]"
+                        >
+                          {note.kind === 'file' ? (
+                            <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" strokeWidth={1.5} />
+                          ) : note.kind === 'page' ? (
+                            <Globe className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#736d65] dark:text-[#8a847c]" strokeWidth={1.5} />
+                          ) : (
+                            <Bookmark className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#736d65] dark:text-[#8a847c]" strokeWidth={1.5} />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-[12px] font-medium text-[#1c1917] dark:text-[#efede8]">
+                              {note.title}
+                            </p>
+                            <p className="line-clamp-2 text-[11px] leading-snug text-[#736d65] dark:text-[#8a847c]">
+                              {note.summary}
+                            </p>
+                          </div>
+                          {onDeleteChatMemoryNote && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteChatMemoryNote(activeChatId, note.id)}
+                              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#736d65] transition-colors duration-150 ease-unslop hover:bg-black/[0.06] hover:text-[#1c1917] dark:text-[#8a847c] dark:hover:bg-white/[0.08] dark:hover:text-[#efede8]"
+                              title="Видалити запис із пам’яті діалогу"
+                              aria-label={`Видалити ${note.title}`}
+                            >
+                              <X className="h-3 w-3" strokeWidth={1.5} />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>
