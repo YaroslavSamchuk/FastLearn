@@ -417,6 +417,12 @@ const AppContent: React.FC = () => {
     checkHealth()
       .then((health) => {
         log.info('api', 'Backend is online', health);
+        if (!Array.isArray(health.thinkingModes)) {
+          log.warn('api', 'Cloudflare Worker needs redeploy (worker/index.ts build is behind frontend)', {
+            edge: health.provider,
+            version: health.version ?? 'legacy'
+          });
+        }
       })
       .catch((error) => {
         log.warn('api', 'Backend health check failed', { error: errorText(error) });

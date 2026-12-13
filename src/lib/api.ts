@@ -97,9 +97,18 @@ interface StreamChatOptions {
   onFileRefs?: (refs: IssuedFileRefEvent[]) => void;
 }
 
+interface StreamChatMeta {
+  workerVersion?: string;
+  model?: string;
+  thinkingMode?: ThinkingMode;
+  thinkingConfig?: Record<string, unknown> | null;
+  thoughtsTokens?: number;
+}
+
 interface StreamChatResult {
   text: string;
   model?: string;
+  meta?: StreamChatMeta;
   status: number;
   sources?: CompactSource[];
   chatMemory?: ChatContextMemory;
@@ -116,6 +125,8 @@ export interface TranscribeResult {
 
 interface HealthResponse {
   status: string;
+  version?: string;
+  thinkingModes?: ThinkingMode[];
   provider?: string;
   models?: string[];
   database?: string;
@@ -161,6 +172,7 @@ function parseSseEvent(
   status?: AssistantStatusEvent;
   chatMemory?: ChatContextMemory;
   fileRefs?: IssuedFileRefEvent[];
+  meta?: StreamChatMeta;
   done?: boolean;
 } | null {
   const dataLines = raw
@@ -183,10 +195,25 @@ function parseSseEvent(
       status?: { phase?: unknown; tools?: unknown; sources?: unknown; count?: unknown };
       chatMemory?: unknown;
       fileRefs?: unknown;
+      meta?: unknown;
       message?: unknown;
     };
     if (typeof parsed.error === 'string') return { error: parsed.error };
     if (typeof parsed.token === 'string') return { token: parsed.token };
+    if (parsed.meta && typeof parsed.meta === 'object') {
+      const m = parsed.meta as Record<string, unknown>;
+      return {
+        meta: {
+          ...(typeof m.workerVersion === 'string' ? { workerVersion: m.workerVersion } : {}),
+          ...(typeof m.model === 'string' ? { model: m.model } : {}),
+          ...(typeof m.thinkingMode === 'string' ? { thinkingMode: m.thinkingMode as ThinkingMode } : {}),
+          ...(m.thinkingConfig && typeof m.thinkingConfig === 'object'
+            ? { thinkingConfig: m.thinkingConfig as Record<string, unknown> }
+            : {}),
+          ...(typeof m.thoughtsTokens === 'number' ? { thoughtsTokens: m.thoughtsTokens } : {})
+        }
+      };
+    }
 
     const out: {
       chatMemory?: ChatContextMemory;
@@ -347,6 +374,7 @@ export async function streamChat({
     let latestSources: CompactSource[] | undefined;
     let latestChatMemory: ChatContextMemory | undefined;
     let latestFileRefs: IssuedFileRefEvent[] | undefined;
+    let latestMeta: StreamChatMeta | undefined;
     let streamError: string | null = null;
     let done = false;
 
@@ -359,6 +387,10 @@ export async function streamChat({
       }
       if (event.error) {
         streamError = event.error;
+        return;
+      }
+      if (event.meta) {
+        latestMeta = event.meta;
         return;
       }
       if (event.status) {
@@ -414,17 +446,24 @@ export async function streamChat({
     if (!text.trim()) throw new ApiError('The model returned an empty reply', 502);
 
     const duration = Math.round(performance.now() - startedAt);
-    const model = response.headers.get('x-fastlearn-model') || undefined;
+    const model = latestMeta?.model || response.headers.get('x-fastlearn-model') || undefined;
     log.info(API_SCOPE, 'Chat request finished', {
       id,
       duration,
       chars: text.length,
-      model
+      model,
+      requestedThinkingMode: thinkingMode ?? 'auto',
+      ...(latestMeta ? {
+        workerVersion: latestMeta.workerVersion,
+        thinkingConfig: latestMeta.thinkingConfig,
+        thoughtsTokens: latestMeta.thoughtsTokens
+      } : { workerStale: true })
     });
 
     return {
       text: normalizeAssistantText(text.trim()),
       model,
+      ...(latestMeta ? { meta: latestMeta } : {}),
       status: response.status,
       ...(latestSources && latestSources.length > 0 ? { sources: latestSources } : {}),
       ...(latestChatMemory ? { chatMemory: latestChatMemory } : {}),

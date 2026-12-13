@@ -21,10 +21,12 @@ export function normalizeServerQuota(
 
 export function getQuotaUsedInWindow(quota: { remaining?: number; limit?: number } | null | undefined): number;
 
+export function getMaxOutputTokensForThinkingMode(thinkingMode?: ThinkingMode | string): number;
+
 export function selectChatModelsForUsage(
   models?: string[] | string,
   usedInWindow?: number,
-  options?: { hasBinaryAttachments?: boolean; hasNonImageBinary?: boolean }
+  options?: { hasBinaryAttachments?: boolean; hasNonImageBinary?: boolean; thinkingMode?: ThinkingMode | string }
 ): string[];
 
 export function getFastModelCandidates(models?: string[] | string, limit?: number): string[];

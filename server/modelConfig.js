@@ -88,10 +88,19 @@ export function getQuotaUsedInWindow(quota) {
   return Math.max(0, Math.min(limit, limit - remaining));
 }
 
+export function getMaxOutputTokensForThinkingMode(thinkingMode = 'auto') {
+  const mode = normalizeThinkingMode(thinkingMode);
+  if (mode === 'high') return 20_480;
+  if (mode === 'minimal') return 4_096;
+  return 8_192;
+}
+
 /**
  * Selects the ordered model candidates allowed for a user's current 15-hour message index:
  * messages 1-5 -> 3.5-flash-lite (then fallbacks), 6-15 -> 3.1-flash-lite (then gemma-4 & 3.5 rescue),
  * 16+ -> gemma-4-31b-it -> gemma-4-26b-a4b-it (with flash-lite emergency rescue if gemma-4 fails/503s).
+ * When thinkingMode === 'high' explicitly (and no PDF/audio requires Gemini first), prioritizes
+ * deeper reasoning models (e.g. gemma-4-31b-it or 3.1-flash-lite over 3.5-flash-lite).
  */
 export function selectChatModelsForUsage(
   models = DEFAULT_GEMINI_MODEL_LIST,
@@ -117,8 +126,22 @@ export function selectChatModelsForUsage(
   let resolved = activeTier.models
     .map((m) => byLower.get(m.toLowerCase()))
     .filter(Boolean);
+  if (resolved.length === 0) resolved = [...available];
 
-  if (options && (options.hasBinaryAttachments || options.hasNonImageBinary)) {
+  const mode = normalizeThinkingMode(options?.thinkingMode);
+  if (mode === 'high' && !options?.hasNonImageBinary) {
+    const deepRank = (model) => {
+      const m = model.toLowerCase();
+      if (m.includes('pro')) return 0;
+      if (/^gemma-4-31b/.test(m)) return 1;
+      if (m.includes('3.8-flash') || m.includes('3.7-flash') || m.includes('3.6-flash') || m.includes('gemini-4')) return 2;
+      if (m.includes('3.1-flash-lite')) return 3;
+      if (/^gemma-4/.test(m)) return 4;
+      if (m.includes('3.5-flash-lite')) return 5;
+      return 3;
+    };
+    resolved = resolved.slice().sort((a, b) => deepRank(a) - deepRank(b));
+  } else if (options && (options.hasBinaryAttachments || options.hasNonImageBinary)) {
     const geminiFirst = resolved.filter((m) => !/^gemma-/i.test(m));
     const gemmaLast = resolved.filter((m) => /^gemma-/i.test(m));
     resolved = [...geminiFirst, ...gemmaLast];
@@ -254,7 +277,7 @@ export function getModelRoundTimeoutMs(
   thinkingMode = 'auto'
 ) {
   const isGemma = /^gemma-4(?:[.-]|$)/i.test(String(model ?? ''));
-  const highBoost = normalizeThinkingMode(thinkingMode) === 'high' ? 10_000 : 0;
+  const highBoost = normalizeThinkingMode(thinkingMode) === 'high' ? 15_000 : 0;
   if (round === 0) {
     if (hasBinaryAttachments) return (isGemma && hasMoreModels ? 15_000 : 22_000) + highBoost;
     return (isGemma && hasMoreModels ? 12_000 : 20_000) + highBoost;

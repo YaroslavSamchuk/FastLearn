@@ -13,10 +13,12 @@ import {
   ALL_TOOL_DECLARATIONS,
   DEFAULT_GEMINI_MODEL_LIST,
   MAX_FACTS_PER_SCOPE,
+  THINKING_MODES,
   buildPrimingAcknowledgement,
   buildSystemPrompt,
   getFastModelCandidates,
   getFastThinkingConfig,
+  getMaxOutputTokensForThinkingMode,
   getModelRoundTimeoutMs,
   getQuotaUsedInWindow,
   getThinkingConfig,
@@ -840,6 +842,7 @@ async function generateReply(
 ): Promise<{
   text: string;
   model: string;
+  meta?: Record<string, unknown>;
   afterStream?: () => Promise<Record<string, unknown> | null>;
 }> {
   const keys = rotate(getKeys(env));
@@ -869,11 +872,13 @@ async function generateReply(
       (f) => Boolean(f.dataBase64 || f.geminiRefs) && !String(f.mimeType || '').startsWith('image/')
     );
 
+  const maxOutputTokens = getMaxOutputTokensForThinkingMode(thinkingMode);
   const models = selectChatModelsForUsage(getModels(env), usedInWindow, {
     hasBinaryAttachments,
-    hasNonImageBinary
+    hasNonImageBinary,
+    thinkingMode
   });
-  logEvent('chat_model_tier', { id, usedInWindow, models, hasBinaryAttachments });
+  logEvent('chat_model_tier', { id, usedInWindow, models, hasBinaryAttachments, thinkingMode });
   const { systemPrompt, contextTurns, contents } = buildContents(
     messages,
     language,
@@ -1014,6 +1019,7 @@ async function generateReply(
         let activeContents: unknown[] = buildGeminiAttemptContents(baseWithRecovered, activeKey);
         const allSearchResults: unknown[] = [...gatheredSearchResults];
         const issuedFileRefs: IssuedFileRefEvent[] = [];
+        let totalThoughtsTokens = 0;
         let modelUnavailable = false;
 
         for (let round = 0; round < 5; round += 1) {
@@ -1032,7 +1038,7 @@ async function generateReply(
                 },
                 generationConfig: {
                   temperature: 0.72,
-                  maxOutputTokens: 4096,
+                  maxOutputTokens,
                   ...(thinkingConfig ? { thinkingConfig } : {})
                 }
               })
@@ -1069,6 +1075,11 @@ async function generateReply(
           }
 
           const payload = (await response.json()) as unknown;
+          const usageMeta =
+            payload && typeof payload === 'object'
+              ? (payload as { usageMetadata?: { thoughtsTokenCount?: unknown } }).usageMetadata
+              : null;
+          totalThoughtsTokens += Number(usageMeta?.thoughtsTokenCount) || 0;
           const candidates = payload && typeof payload === 'object'
             ? (payload as { candidates?: unknown }).candidates
             : null;
@@ -1252,6 +1263,13 @@ async function generateReply(
           return {
             text,
             model,
+            meta: {
+              workerVersion: '2026.12.13-v2',
+              model,
+              thinkingMode,
+              thinkingConfig,
+              thoughtsTokens: totalThoughtsTokens
+            },
             afterStream: makeAfterStream(text, allSearchResults, activeKey, issuedFileRefs)
           };
         }
@@ -1354,6 +1372,7 @@ function sseReply(
   }) => Promise<{
     text: string;
     model: string;
+    meta?: Record<string, unknown>;
     afterStream?: () => Promise<Record<string, unknown> | null>;
   }>,
   signal: AbortSignal
@@ -1393,6 +1412,9 @@ function sseReply(
         if (keepalive) {
           clearInterval(keepalive);
           keepalive = undefined;
+        }
+        if (reply.meta) {
+          send({ meta: reply.meta });
         }
         for (const token of tokenize(reply.text)) {
           if (signal.aborted || cancelled) break;
@@ -2684,6 +2706,8 @@ async function routeApi(
     return json({
       status: configured ? 'online' : 'degraded',
       edge: 'Cloudflare Worker',
+      version: '2026.12.13-v2',
+      thinkingModes: THINKING_MODES,
       provider: providers.join(', ') || 'Google Gemini',
       providers,
       models: configured ? models : geminiModels,

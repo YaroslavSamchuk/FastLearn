@@ -613,6 +613,7 @@ app.post('/api/chat', requireAuth, async (req, res) => {
       onFileRefs: (refs) => {
         if (Array.isArray(refs) && refs.length > 0) send({ fileRefs: refs });
       },
+      onMeta: (meta) => send({ meta }),
       onToolCall: async (name, args) => {
         const latestWorkspace = await ensureWorkspace(req.user.googleSub);
         const result = applyMemoryTool(parseMemories(latestWorkspace.memories), name, args);

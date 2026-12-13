@@ -441,7 +441,7 @@ export async function runOpenAIChatCompletion({
               model,
               messages: activeMessages,
               temperature: 0.72,
-              max_tokens: 4096,
+              max_tokens: normalizeThinkingMode(thinkingMode) === 'high' ? 8192 : 4096,
               ...getOpenAIReasoningParams(target.id, model, 'chat', thinkingMode),
               ...(toolsEnabled
                 ? {

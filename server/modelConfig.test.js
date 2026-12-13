@@ -10,6 +10,7 @@ import {
   getChatLanguageInstruction,
   getFastModelCandidates,
   getFastThinkingConfig,
+  getMaxOutputTokensForThinkingMode,
   getModelRoundTimeoutMs,
   getQuotaUsedInWindow,
   getThinkingConfig,
@@ -77,6 +78,15 @@ test('allocates exact per-user message tiers across 3.5-flash-lite (5), 3.1-flas
     'gemma-4-31b-it',
     'gemma-4-26b-a4b-it'
   ]);
+  assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, 2, { thinkingMode: 'high' }), [
+    'gemma-4-31b-it',
+    'gemini-3.1-flash-lite',
+    'gemma-4-26b-a4b-it',
+    'gemini-3.5-flash-lite'
+  ]);
+  assert.equal(getMaxOutputTokensForThinkingMode('minimal'), 4096);
+  assert.equal(getMaxOutputTokensForThinkingMode('medium'), 8192);
+  assert.equal(getMaxOutputTokensForThinkingMode('high'), 20480);
 
   const fresh = normalizeServerQuota(null, 1_000_000);
   assert.equal(fresh.remaining, 100);

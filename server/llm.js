@@ -6,6 +6,7 @@ import {
   buildSystemPrompt,
   getFastModelCandidates,
   getFastThinkingConfig,
+  getMaxOutputTokensForThinkingMode,
   getModelRoundTimeoutMs,
   getThinkingConfig,
   lockLatestUserMessage,
@@ -155,7 +156,8 @@ export async function streamChatCompletion({
   onSources,
   onStatus,
   onChatMemory,
-  onFileRefs
+  onFileRefs,
+  onMeta
 }) {
   const toolsEnabled = Boolean(enableTools && onToolCall);
   const latestUserMsg = messages[messages.length - 1];
@@ -209,9 +211,12 @@ export async function streamChatCompletion({
     .split(',')
     .map((model) => model.trim())
     .filter(Boolean);
+  const resolvedThinkingMode = normalizeThinkingMode(thinkingMode);
+  const maxOutputTokens = getMaxOutputTokensForThinkingMode(resolvedThinkingMode);
   const candidateModels = selectChatModelsForUsage(configuredModels, usedInWindow, {
     hasBinaryAttachments,
-    hasNonImageBinary
+    hasNonImageBinary,
+    thinkingMode: resolvedThinkingMode
   });
 
   // Get ordered keys starting with the NEXT key in line for this new request
@@ -265,8 +270,6 @@ export async function streamChatCompletion({
     });
   };
 
-  const resolvedThinkingMode = normalizeThinkingMode(thinkingMode);
-
   if (requestKeys.length > 0) {
     for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
       if (Date.now() > deadline) break;
@@ -292,6 +295,7 @@ export async function streamChatCompletion({
         let usedFileUriOptimization = true;
         let activeContents = buildGeminiAttemptContents(baseWithRecovered, key);
         let finalCleanText = '';
+        let totalThoughtsTokens = 0;
         const allSearchResults = [...gatheredSearchResults];
         const issuedFileRefs = [];
 
@@ -307,7 +311,7 @@ export async function streamChatCompletion({
               ? { toolConfig: { functionCallingConfig: { mode: allowToolsThisRound ? 'AUTO' : 'NONE' } } }
               : {}),
             generationConfig: {
-              maxOutputTokens: 4096,
+              maxOutputTokens,
               temperature: 0.72,
               ...(thinkingConfig ? { thinkingConfig } : {})
             }
@@ -355,6 +359,7 @@ export async function streamChatCompletion({
 
           keyRotator.reportSuccess(key);
           const data = await res.json();
+          totalThoughtsTokens += Number(data?.usageMetadata?.thoughtsTokenCount) || 0;
           const parts = data.candidates?.[0]?.content?.parts || [];
           const functionCallParts = parts.filter((p) => p && typeof p === 'object' && p.functionCall);
 
@@ -493,9 +498,17 @@ export async function streamChatCompletion({
 
         clearTimeout(searchTimeout);
 
-        if (finalCleanText) {
+          if (finalCleanText) {
           const digest = extractSearchDigest(allSearchResults);
           if (digest.length > 0 && onSources) onSources(digest);
+          if (onMeta) {
+            onMeta({
+              model,
+              thinkingMode: resolvedThinkingMode,
+              thinkingConfig,
+              thoughtsTokens: totalThoughtsTokens
+            });
+          }
           await streamWords(finalCleanText, onToken);
 
           const keyHint = fingerprintApiKey(key);
