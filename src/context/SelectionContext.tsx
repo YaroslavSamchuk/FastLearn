@@ -110,10 +110,10 @@ export const SelectionProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       x = Math.max(viewportLeft + margin + halfWidth, Math.min(x, viewportLeft + viewportWidth - margin - halfWidth));
 
       const headerBottom = document.querySelector('header')?.getBoundingClientRect().bottom ?? (vv?.offsetTop ?? 0) + 56;
-      const estimatedHeight = 180;
-      const topRoom = minY - Math.max((vv?.offsetTop ?? 0) + 48, headerBottom) - 8;
+      const estimatedHeight = 148;
+      const topRoom = minY - Math.max((vv?.offsetTop ?? 0) + 48, headerBottom) - 10;
       const placement: 'top' | 'bottom' = topRoom >= estimatedHeight ? 'top' : 'bottom';
-      const y = placement === 'top' ? minY - 8 : maxY + 8;
+      const y = placement === 'top' ? minY - 10 : maxY + 10;
 
       setSelection({
         id: selectionId,

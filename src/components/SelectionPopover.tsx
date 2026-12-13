@@ -1,10 +1,11 @@
 // language: TypeScript (React), file: src/components/SelectionPopover.tsx, target: Web / Mobile Browser
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { SelectionData, Language } from '../types.ts';
-import { Volume2, X, Loader2, RotateCw } from 'lucide-react';
+import { Volume2, X, Loader2, RotateCw, Copy, Check } from 'lucide-react';
 import { AudioVisualizer } from './AudioVisualizer.tsx';
 import { haptic } from '../utils/haptics.ts';
 import { MAX_SELECTION_WORDS } from '../utils/textTokens.ts';
+import { computePopoverPosition } from '../utils/popoverPosition.ts';
 import { log } from '../lib/logger.ts';
 import type { TranscribeResult } from '../lib/api.ts';
 import {
@@ -61,9 +62,11 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   onStopAudio,
   isPlaying,
   playingText,
-  currentSpeed
+  currentSpeed,
+  onShowToast
 }) => {
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const phraseSpeeds = Array.from(new Set(speeds.length > 0 ? speeds : PHRASE_PLAYBACK_SPEEDS));
   const phraseSpeedsKey = phraseSpeeds.join(',');
   const [data, setData] = useState<TranscribeResult | null>(null);
@@ -74,6 +77,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   const [readyPhraseSpeeds, setReadyPhraseSpeeds] = useState<number[]>([]);
   const [failedPhraseSpeeds, setFailedPhraseSpeeds] = useState<number[]>([]);
   const [attempt, setAttempt] = useState(0);
+  const [copied, setCopied] = useState(false);
   const [style, setStyle] = useState<React.CSSProperties>({
     left: selection.x,
     top: selection.y,
@@ -408,7 +412,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     const node = popoverRef.current;
     if (!node) return;
 
-    const gap = 8;
+    const cardNode = node.firstElementChild as HTMLElement | null;
     const positionPopover = () => {
       const rect = node.getBoundingClientRect();
       const vv = window.visualViewport;
@@ -416,50 +420,51 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
       const viewportHeight = vv?.height ?? window.innerHeight;
       const vvLeft = vv?.offsetLeft ?? 0;
       const vvTop = vv?.offsetTop ?? 0;
-      const margin = viewportWidth < 400 ? 10 : 12;
+      const headerBottom = document.querySelector('header')?.getBoundingClientRect().bottom;
 
-      const minLeft = vvLeft + margin;
-      const maxLeft = Math.max(minLeft, vvLeft + viewportWidth - rect.width - margin);
-      const left = Math.max(minLeft, Math.min(selection.x - rect.width / 2, maxLeft));
+      // Read offset dimensions on the inner card so active CSS scale animations
+      // or a previous maxHeight clamp never under-report natural popover height.
+      const popoverWidth = Math.max(cardNode?.offsetWidth ?? 0, node.offsetWidth, rect.width);
+      const popoverHeight = Math.max(cardNode?.offsetHeight ?? 0, node.scrollHeight, rect.height);
 
-      const headerBottom = document.querySelector('header')?.getBoundingClientRect().bottom ?? vvTop + 48;
-      const topSafeMin = Math.max(vvTop + margin, headerBottom + 6);
-      const bottomSafeMax = vvTop + viewportHeight - margin;
-      const spaceAbove = selection.anchorTop - topSafeMin;
-      const spaceBelow = bottomSafeMax - selection.anchorBottom;
-
-      let desiredTop: number;
-      if (selection.placement === 'top') {
-        if (spaceAbove >= rect.height + gap || spaceAbove >= spaceBelow) {
-          desiredTop = selection.anchorTop - rect.height - gap;
-        } else {
-          desiredTop = selection.anchorBottom + gap;
-        }
-      } else {
-        if (spaceBelow >= rect.height + gap || spaceBelow >= spaceAbove) {
-          desiredTop = selection.anchorBottom + gap;
-        } else {
-          desiredTop = selection.anchorTop - rect.height - gap;
-        }
-      }
-
-      const maxTop = Math.max(topSafeMin, bottomSafeMax - rect.height);
-      const top = Math.max(topSafeMin, Math.min(desiredTop, maxTop));
+      const next = computePopoverPosition({
+        anchorCenterX: selection.x,
+        anchorTop: selection.anchorTop,
+        anchorBottom: selection.anchorBottom,
+        preferredPlacement: selection.placement,
+        popoverWidth,
+        popoverHeight,
+        viewportLeft: vvLeft,
+        viewportTop: vvTop,
+        viewportWidth,
+        viewportHeight,
+        headerBottom,
+        gap: 10
+      });
 
       setStyle({
-        left,
-        top,
-        maxHeight: `${Math.max(120, bottomSafeMax - top)}px`,
+        left: next.left,
+        top: next.top,
+        maxHeight: `${next.maxHeight}px`,
         opacity: 1
       });
     };
 
     positionPopover();
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' && cardNode
+        ? new ResizeObserver(() => positionPopover())
+        : null;
+    if (resizeObserver && cardNode) {
+      resizeObserver.observe(cardNode);
+    }
+
     window.addEventListener('resize', positionPopover);
     window.visualViewport?.addEventListener('resize', positionPopover);
     window.visualViewport?.addEventListener('scroll', positionPopover);
 
     return () => {
+      resizeObserver?.disconnect();
       window.removeEventListener('resize', positionPopover);
       window.visualViewport?.removeEventListener('resize', positionPopover);
       window.visualViewport?.removeEventListener('scroll', positionPopover);
@@ -475,7 +480,46 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     onPlayAudio(speed);
   };
 
+  useEffect(() => {
+    setCopied(false);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, [selection.id]);
+
+  const copyableText = [data?.translation?.trim(), data?.ipa?.trim()].filter(Boolean).join('\n') || selection.text;
+
+  const handleCopy = async () => {
+    haptic.tap();
+    try {
+      await navigator.clipboard.writeText(copyableText);
+      setCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1800);
+      onShowToast?.('Скопійовано', 'success');
+    } catch (error) {
+      log.error('clipboard', 'Could not copy selection details', {
+        error: error instanceof Error ? error.message : String(error)
+      });
+      onShowToast?.('Браузер не дав скопіювати текст', 'warning');
+    }
+  };
+
   const wordCount = selection.text.split(/\s+/).filter(Boolean).length;
+  const subtleIconButton =
+    'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#736d65] transition-[background-color,color,transform] duration-150 ease-unslop active:scale-[0.97] hover:bg-black/[0.05] hover:text-[#1c1917] dark:text-[#8a847c] dark:hover:bg-white/[0.06] dark:hover:text-[#efede8]';
 
   return (
     <div
@@ -487,98 +531,103 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
       style={style}
     >
       <div className="animate-popover rounded-xl border border-black/[0.1] bg-white text-[#1c1917] shadow-[0_8px_24px_rgba(0,0,0,0.08)] dark:border-white/[0.1] dark:bg-[#1c1a18] dark:text-[#efede8] dark:shadow-none">
-        <div className="flex items-start justify-between gap-2.5 border-b border-black/[0.08] px-3.5 py-2.5 dark:border-white/[0.08] sm:gap-3 sm:px-4 sm:py-3">
-          <div className="min-w-0 flex-1">
-            <p className="line-clamp-2 text-[14px] font-medium leading-snug text-[#1c1917] dark:text-[#efede8]">
-              {selection.text}
-            </p>
-            {wordCount > 1 && (
-              <p className="mt-1 font-mono text-[12px] tabular-nums text-[#736d65] dark:text-[#8a847c]">
-                {wordCount} слів
-              </p>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              haptic.tap();
-              onClose();
-            }}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#736d65] transition-colors duration-150 ease-unslop hover:bg-black/[0.05] hover:text-[#1c1917] dark:text-[#8a847c] dark:hover:bg-white/[0.06] dark:hover:text-[#efede8]"
-            title="Закрити"
-            aria-label="Закрити панель перекладу"
-          >
-            <X className="h-4 w-4" strokeWidth={1.5} />
-          </button>
-        </div>
-
         <div className="px-3.5 py-2.5 sm:px-4 sm:py-3">
-          <div className="space-y-3">
-            <section aria-label="Переклад" aria-live="polite">
-              {data?.translation ? (
-                <p className="text-[14px] leading-snug text-[#1c1917] dark:text-[#efede8]">
-                  {data.translation}
-                </p>
-              ) : loadingTranslation ? (
-                <div className="flex items-center gap-2 py-1 text-[13px] text-[#736d65] dark:text-[#8a847c]">
-                  <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} />
-                  Переклад…
-                </div>
-              ) : translationError ? (
-                <div className="space-y-2">
-                  <p className="text-[13px] leading-relaxed text-[#dc2626] dark:text-[#e5484d]">
-                    Не вдалося отримати переклад
+          <div className="flex items-start justify-between gap-2.5 sm:gap-3">
+            <div className="min-w-0 flex-1 space-y-2.5 pt-0.5">
+              <section aria-label="Переклад" aria-live="polite">
+                {data?.translation ? (
+                  <p className="text-[14px] font-medium leading-snug text-[#1c1917] dark:text-[#efede8]">
+                    {data.translation}
                   </p>
-                  <p className="break-words text-[12px] leading-relaxed text-[#736d65] dark:text-[#8a847c]">
-                    {translationError}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setAttempt((value) => value + 1)}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-black/[0.1] px-3 text-[12px] font-medium text-[#57534e] transition-colors duration-150 ease-unslop hover:bg-black/[0.04] hover:text-[#1c1917] dark:border-white/[0.1] dark:text-[#a8a29a] dark:hover:bg-white/[0.05] dark:hover:text-[#efede8]"
-                  >
-                    <RotateCw className="h-4 w-4" strokeWidth={1.5} />
-                    Повторити переклад
-                  </button>
-                </div>
-              ) : (
-                <p className="text-[13px] text-[#736d65] dark:text-[#8a847c]">
-                  Переклад недоступний
-                </p>
-              )}
-            </section>
-
-            <section aria-label="Транскрипція" aria-live="polite">
-              {data?.ipa ? (
-                <p className="font-mono text-[13px] leading-relaxed text-amber-700 dark:text-amber-400">
-                  {data.ipa}
-                </p>
-              ) : loadingPronunciation ? (
-                <div className="flex items-center gap-2 py-1 text-[13px] text-[#736d65] dark:text-[#8a847c]">
-                  <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} />
-                  Транскрипція…
-                </div>
-              ) : pronunciationError ? (
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-[12px] text-[#736d65] dark:text-[#8a847c]">
-                    {wordCount > MAX_SELECTION_WORDS
-                      ? `Виберіть фразу до ${MAX_SELECTION_WORDS} слів`
-                      : 'Транскрипція недоступна'}
-                  </p>
-                  {wordCount <= MAX_SELECTION_WORDS && (
+                ) : loadingTranslation ? (
+                  <div className="flex min-h-7 items-center gap-2 text-[13px] text-[#736d65] dark:text-[#8a847c]">
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} />
+                    Переклад…
+                  </div>
+                ) : translationError ? (
+                  <div className="space-y-2">
+                    <p className="text-[13px] leading-relaxed text-[#dc2626] dark:text-[#e5484d]">
+                      Не вдалося отримати переклад
+                    </p>
+                    <p className="break-words text-[12px] leading-relaxed text-[#736d65] dark:text-[#8a847c]">
+                      {translationError}
+                    </p>
                     <button
                       type="button"
                       onClick={() => setAttempt((value) => value + 1)}
-                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-black/[0.1] px-2.5 text-[12px] font-medium text-[#57534e] transition-colors duration-150 ease-unslop hover:bg-black/[0.04] hover:text-[#1c1917] dark:border-white/[0.1] dark:text-[#a8a29a] dark:hover:bg-white/[0.05] dark:hover:text-[#efede8]"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-black/[0.1] px-3 text-[12px] font-medium text-[#57534e] transition-colors duration-150 ease-unslop hover:bg-black/[0.04] hover:text-[#1c1917] dark:border-white/[0.1] dark:text-[#a8a29a] dark:hover:bg-white/[0.05] dark:hover:text-[#efede8]"
                     >
                       <RotateCw className="h-4 w-4" strokeWidth={1.5} />
-                      Повторити
+                      Повторити переклад
                     </button>
-                  )}
-                </div>
-              ) : null}
-            </section>
+                  </div>
+                ) : (
+                  <p className="flex min-h-7 items-center text-[13px] text-[#736d65] dark:text-[#8a847c]">
+                    Переклад недоступний
+                  </p>
+                )}
+              </section>
+
+              <section aria-label="Транскрипція" aria-live="polite">
+                {data?.ipa ? (
+                  <p className="font-mono text-[13px] leading-relaxed text-amber-700 dark:text-amber-400">
+                    {data.ipa}
+                  </p>
+                ) : loadingPronunciation ? (
+                  <div className="flex items-center gap-2 py-0.5 text-[13px] text-[#736d65] dark:text-[#8a847c]">
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} />
+                    Транскрипція…
+                  </div>
+                ) : pronunciationError ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[12px] text-[#736d65] dark:text-[#8a847c]">
+                      {wordCount > MAX_SELECTION_WORDS
+                        ? `Виберіть фразу до ${MAX_SELECTION_WORDS} слів`
+                        : 'Транскрипція недоступна'}
+                    </p>
+                    {wordCount <= MAX_SELECTION_WORDS && (
+                      <button
+                        type="button"
+                        onClick={() => setAttempt((value) => value + 1)}
+                        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-black/[0.1] px-2.5 text-[12px] font-medium text-[#57534e] transition-colors duration-150 ease-unslop hover:bg-black/[0.04] hover:text-[#1c1917] dark:border-white/[0.1] dark:text-[#a8a29a] dark:hover:bg-white/[0.05] dark:hover:text-[#efede8]"
+                      >
+                        <RotateCw className="h-4 w-4" strokeWidth={1.5} />
+                        Повторити
+                      </button>
+                    )}
+                  </div>
+                ) : null}
+              </section>
+            </div>
+
+            <div className="-mr-1 -mt-1 flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                onClick={handleCopy}
+                className={subtleIconButton}
+                title="Копіювати переклад і транскрипцію"
+                aria-label="Копіювати переклад і транскрипцію"
+              >
+                {copied ? (
+                  <Check className="h-4 w-4 text-[#16a34a] dark:text-[#4cc38a]" strokeWidth={1.5} />
+                ) : (
+                  <Copy className="h-4 w-4" strokeWidth={1.5} />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  haptic.tap();
+                  onClose();
+                }}
+                className={subtleIconButton}
+                title="Закрити"
+                aria-label="Закрити панель перекладу"
+              >
+                <X className="h-4 w-4" strokeWidth={1.5} />
+              </button>
+            </div>
           </div>
         </div>
 

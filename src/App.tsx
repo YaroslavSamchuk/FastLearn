@@ -1493,6 +1493,7 @@ const AppContent: React.FC = () => {
           isPlaying={isPlaying}
           playingText={playingPhrase}
           currentSpeed={currentSpeed}
+          onShowToast={showToast}
         />
       )}
 
