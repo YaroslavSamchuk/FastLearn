@@ -84,6 +84,14 @@ import {
   normalizeVoices,
   resolveVoice
 } from '../server/ttsConfig.js';
+import {
+  TtsRouterState,
+  executeTtsBatchViaRouter,
+  executeTtsSingleViaRouter,
+  parseTtsServers,
+  prewarmTtsServers,
+  type TtsCoordinator
+} from '../server/ttsRouter.js';
 import { synthesizeEdgeSpeech, synthesizeEdgeSpeechBatch } from './edgeTts';
 
 export interface Env {
@@ -114,6 +122,8 @@ export interface Env {
   APP_ORIGIN?: string;
   SEARXNG_URLS?: string;
   SEARXNG_API_KEY?: string;
+  EDGE_TTS_URLS?: string;
+  EDGE_TTS_API_KEY?: string;
 }
 
 type MongoCommand =
@@ -149,6 +159,7 @@ function mongoDocument(document: Record<string, unknown>): Document {
 export class MongoDatabase extends DurableObject<Env> {
   private clientPromise?: Promise<MongoClient>;
   private searchState = new SearchRouterState();
+  private ttsState = new TtsRouterState();
 
   private async getDatabase() {
     if (!this.clientPromise) {
@@ -198,6 +209,22 @@ export class MongoDatabase extends DurableObject<Env> {
 
     if (request.method === 'GET' && pathname === '/router/snapshot') {
       return Response.json({ servers: this.searchState.snapshot() });
+    }
+
+    if (request.method === 'POST' && pathname === '/tts-router/select') {
+      const payload = await request.json() as { servers?: string[] };
+      this.ttsState.syncServers(payload.servers || []);
+      return Response.json(this.ttsState.selectOrderedNodes());
+    }
+
+    if (request.method === 'POST' && pathname === '/tts-router/report') {
+      const payload = await request.json() as { nodeId: string; ok: boolean; status?: number; error?: string };
+      this.ttsState.reportOutcome(payload);
+      return Response.json({ ok: true });
+    }
+
+    if (request.method === 'GET' && pathname === '/tts-router/snapshot') {
+      return Response.json({ nodes: this.ttsState.snapshot() });
     }
 
     if (request.method !== 'POST' || pathname !== '/execute') {
@@ -385,6 +412,28 @@ function createDurableSearchCoordinator(env: Env): SearchCoordinator {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
+      }).catch(() => {});
+    }
+  };
+}
+
+function createDurableTtsCoordinator(env: Env): TtsCoordinator {
+  const stub = env.MONGO.get(env.MONGO.idFromName('fastlearn-tts-router'));
+  return {
+    async select(payload) {
+      const response = await stub.fetch('https://tts-router.internal/tts-router/select', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!response.ok) throw new HttpError(503, 'TTS router coordinator failed');
+      return response.json() as Promise<{ nodes: string[] }>;
+    },
+    async report(outcome) {
+      await stub.fetch('https://tts-router.internal/tts-router/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(outcome)
       }).catch(() => {});
     }
   };
@@ -2133,7 +2182,7 @@ function encodeBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function handleTts(url: URL, id: string, ctx?: ExecutionContext): Promise<Response> {
+async function handleTts(url: URL, env: Env, id: string, ctx?: ExecutionContext): Promise<Response> {
   const text = cleanString(url.searchParams.get('text'), MAX_TTS_CHARS);
   if (!text) throw new HttpError(400, 'text is required');
 
@@ -2150,13 +2199,32 @@ async function handleTts(url: URL, id: string, ctx?: ExecutionContext): Promise<
   const cached = await readCachedTts(cacheKey, id, language, voice, text.length);
   if (cached) return cached;
 
-  const { audio, source, cacheable } = await synthesizeSpeech(text, language, speed, id, voice);
-  const response = buildAudioResponse(audio, source, cacheable);
-  if (cacheable) writeCachedTts(cacheKey, audio, source, ctx);
-  return response;
+  const ttsServers = parseTtsServers(env.EDGE_TTS_URLS);
+  const ttsApiKey = (env.EDGE_TTS_API_KEY ?? env.SEARXNG_API_KEY ?? '').trim();
+  const coordinator = createDurableTtsCoordinator(env);
+
+  try {
+    const result = await executeTtsSingleViaRouter({
+      text,
+      language,
+      speed,
+      voice,
+      servers: ttsServers,
+      apiKey: ttsApiKey,
+      coordinator,
+      synthesizeLocal: () => synthesizeSpeech(text, language, speed, id, voice),
+      onLog: (event, data) => logEvent(event, { id, ...data })
+    });
+    const response = buildAudioResponse(result.audio, result.source, result.cacheable);
+    if (result.cacheable) writeCachedTts(cacheKey, result.audio, result.source, ctx);
+    return response;
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(502, 'Speech synthesis is unavailable right now');
+  }
 }
 
-async function handleTtsBatch(request: Request, id: string, ctx?: ExecutionContext): Promise<Response> {
+async function handleTtsBatch(request: Request, env: Env, id: string, ctx?: ExecutionContext): Promise<Response> {
   if (request.method !== 'POST') throw new HttpError(405, 'Use POST for /api/tts/batch');
   const parsed = await readJsonBody(request);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -2190,6 +2258,9 @@ async function handleTtsBatch(request: Request, id: string, ctx?: ExecutionConte
   const encoder = new TextEncoder();
   const clipped = text.length > MAX_TTS_CHARS ? text.slice(0, MAX_TTS_CHARS) : text;
   const chunks = splitTtsText(clipped, TTS_CHUNK_CHARS);
+  const ttsServers = parseTtsServers(env.EDGE_TTS_URLS);
+  const ttsApiKey = (env.EDGE_TTS_API_KEY ?? env.SEARXNG_API_KEY ?? '').trim();
+  const coordinator = createDurableTtsCoordinator(env);
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -2217,94 +2288,99 @@ async function handleTtsBatch(request: Request, id: string, ctx?: ExecutionConte
         }
 
         if (missingSpeeds.length > 0) {
-          if (chunks.length === 1) {
-            const failed = await synthesizeEdgeSpeechBatch(
-              chunks[0],
-              language,
-              missingSpeeds,
-              voice,
-              async (variant) => {
-                sendLine({
-                  speed: variant.speed,
-                  audioBase64: encodeBase64(variant.audio),
-                  source: variant.source
-                });
-                if (!variant.source.startsWith('bing-http')) {
-                  writeCachedTts(
-                    buildTtsCacheRequest(language, voice, variant.speed, clipped),
-                    variant.audio,
-                    variant.source,
-                    ctx
-                  );
-                }
-                logEvent('tts_ok', {
-                  id,
-                  chunks: 1,
-                  bytes: variant.audio.byteLength,
+          const failed = await executeTtsBatchViaRouter({
+            text: clipped,
+            language,
+            speeds: missingSpeeds,
+            voice,
+            servers: ttsServers,
+            apiKey: ttsApiKey,
+            coordinator,
+            signal: request.signal,
+            onLog: (event, data) => logEvent(event, { id, ...data }),
+            synthesizeLocalBatch: async (requestedSpeeds, emitVariant) => {
+              if (chunks.length === 1) {
+                return synthesizeEdgeSpeechBatch(
+                  chunks[0],
                   language,
-                  speed: variant.speed,
-                  voice: variant.voice,
-                  source: variant.source
-                });
-              }
-            );
-            for (const speed of failed) {
-              sendLine({ speed, error: 'Speech synthesis is unavailable right now' });
-            }
-          } else {
-            const buffersBySpeed = new Map<number, Uint8Array[]>(
-              missingSpeeds.map((speed) => [speed, new Array<Uint8Array>(chunks.length)])
-            );
-            const sourcesBySpeed = new Map<number, string[]>(
-              missingSpeeds.map((speed) => [speed, new Array<string>(chunks.length)])
-            );
-            const failedSpeeds = new Set<number>();
-
-            await Promise.all(
-              chunks.map(async (chunk, chunkIndex) => {
-                const chunkMissing = await synthesizeEdgeSpeechBatch(
-                  chunk,
-                  language,
-                  missingSpeeds,
+                  requestedSpeeds,
                   voice,
-                  (variant) => {
-                    const arr = buffersBySpeed.get(variant.speed);
-                    if (arr) arr[chunkIndex] = variant.audio;
-                    const srcArr = sourcesBySpeed.get(variant.speed);
-                    if (srcArr) srcArr[chunkIndex] = variant.source;
-                  }
+                  emitVariant
                 );
-                for (const speed of chunkMissing) failedSpeeds.add(speed);
-              })
-            );
+              }
+              const buffersBySpeed = new Map<number, Uint8Array[]>(
+                requestedSpeeds.map((sp) => [sp, new Array<Uint8Array>(chunks.length)])
+              );
+              const sourcesBySpeed = new Map<number, string[]>(
+                requestedSpeeds.map((sp) => [sp, new Array<string>(chunks.length)])
+              );
+              const failedSet = new Set<number>();
 
-            for (const speed of missingSpeeds) {
-              if (failedSpeeds.has(speed)) {
-                sendLine({ speed, error: 'Speech synthesis is unavailable right now' });
-                continue;
+              await Promise.all(
+                chunks.map(async (chunk, chunkIndex) => {
+                  const chunkMissing = await synthesizeEdgeSpeechBatch(
+                    chunk,
+                    language,
+                    requestedSpeeds,
+                    voice,
+                    (variant) => {
+                      const arr = buffersBySpeed.get(variant.speed);
+                      if (arr) arr[chunkIndex] = variant.audio;
+                      const srcArr = sourcesBySpeed.get(variant.speed);
+                      if (srcArr) srcArr[chunkIndex] = variant.source;
+                    }
+                  );
+                  for (const sp of chunkMissing) failedSet.add(sp);
+                })
+              );
+
+              for (const sp of requestedSpeeds) {
+                if (failedSet.has(sp)) continue;
+                const parts = buffersBySpeed.get(sp) ?? [];
+                const total = parts.reduce((sum, part) => sum + (part?.byteLength ?? 0), 0);
+                if (parts.some((part) => !part) || total === 0) continue;
+                const merged = new Uint8Array(total);
+                let offset = 0;
+                for (const part of parts) {
+                  merged.set(part, offset);
+                  offset += part.byteLength;
+                }
+                const speedSources = sourcesBySpeed.get(sp) ?? [];
+                const source = speedSources.some((src) => src.startsWith('bing-http'))
+                  ? 'bing-http'
+                  : (speedSources[0] || 'edge');
+                await emitVariant({ speed: sp, audio: merged, source, voice });
               }
-              const parts = buffersBySpeed.get(speed) ?? [];
-              const total = parts.reduce((sum, part) => sum + (part?.byteLength ?? 0), 0);
-              if (parts.some((part) => !part) || total === 0) {
-                sendLine({ speed, error: 'Speech synthesis is unavailable right now' });
-                continue;
+              return undefined;
+            },
+            onVariant: async (variant) => {
+              sendLine({
+                speed: variant.speed,
+                audioBase64: encodeBase64(variant.audio),
+                source: variant.source
+              });
+              if (!variant.source.startsWith('bing-http')) {
+                writeCachedTts(
+                  buildTtsCacheRequest(language, voice, variant.speed, clipped),
+                  variant.audio,
+                  variant.source,
+                  ctx
+                );
               }
-              const merged = new Uint8Array(total);
-              let offset = 0;
-              for (const part of parts) {
-                merged.set(part, offset);
-                offset += part.byteLength;
-              }
-              const speedSources = sourcesBySpeed.get(speed) ?? [];
-              const source = speedSources.some((src) => src.startsWith('bing-http'))
-                ? 'bing-http'
-                : (speedSources[0] || 'edge');
-              sendLine({ speed, audioBase64: encodeBase64(merged), source });
-              if (!source.startsWith('bing-http')) {
-                writeCachedTts(buildTtsCacheRequest(language, voice, speed, clipped), merged, source, ctx);
-              }
-              logEvent('tts_ok', { id, chunks: chunks.length, bytes: total, language, speed, voice, source });
+              logEvent('tts_ok', {
+                id,
+                chunks: chunks.length,
+                bytes: variant.audio.byteLength,
+                language,
+                speed: variant.speed,
+                voice: variant.voice || voice,
+                source: variant.source
+              });
             }
+          });
+
+          for (const speed of failed) {
+            sendLine({ speed, error: 'Speech synthesis is unavailable right now' });
           }
         }
       } catch (error) {
@@ -2717,10 +2793,14 @@ async function routeApi(
     ];
     const configured = providers.length > 0;
     const searchServers = parseSearchServers(env.SEARXNG_URLS);
-    const warmPromise = prewarmSearchServers(searchServers, {
+    const ttsServers = parseTtsServers(env.EDGE_TTS_URLS);
+    const warmSearch = prewarmSearchServers(searchServers, {
       apiKey: (env.SEARXNG_API_KEY ?? '').trim()
     });
-    if (ctx) ctx.waitUntil(warmPromise);
+    const warmTts = prewarmTtsServers(ttsServers, {
+      apiKey: (env.EDGE_TTS_API_KEY ?? env.SEARXNG_API_KEY ?? '').trim()
+    });
+    if (ctx) ctx.waitUntil(Promise.allSettled([warmSearch, warmTts]));
     return json({
       status: configured ? 'online' : 'degraded',
       edge: 'Cloudflare Worker',
@@ -2731,6 +2811,7 @@ async function routeApi(
       providers,
       models: configured ? models : geminiModels,
       searchServers,
+      ttsServers: ['local', ...ttsServers],
       configured,
       time: new Date().toISOString()
     });
@@ -2760,8 +2841,8 @@ async function routeApi(
   if (url.pathname === '/api/translate') return handleTranslation(request, env, id, ctx);
   if (url.pathname === '/api/ipa') return handlePronunciation(request, env, id, ctx);
   if (url.pathname === '/api/transcribe') return handleTranscribe(request, env, id, ctx);
-  if (url.pathname === '/api/tts') return handleTts(url, id, ctx);
-  if (url.pathname === '/api/tts/batch') return handleTtsBatch(request, id, ctx);
+  if (url.pathname === '/api/tts') return handleTts(url, env, id, ctx);
+  if (url.pathname === '/api/tts/batch') return handleTtsBatch(request, env, id, ctx);
 
   throw new HttpError(404, `Unknown API route: ${url.pathname}`);
 }

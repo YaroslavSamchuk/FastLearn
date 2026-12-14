@@ -21,6 +21,12 @@ import {
   sanitizeTimeZone
 } from './historyCompactor.js';
 import { prewarmSearchServers } from './searchRouter.js';
+import {
+  executeTtsBatchViaRouter,
+  executeTtsSingleViaRouter,
+  parseTtsServers,
+  prewarmTtsServers
+} from './ttsRouter.js';
 import { applyMemoryTool } from './memory.js';
 import {
   DEFAULT_GEMINI_MODELS,
@@ -527,7 +533,10 @@ app.get('/api/health', (_req, res) => {
     ...openAiTargets.flatMap((target) => target.models.map((model) => `${target.id}:${model}`))
   ];
   const configured = providers.length > 0;
+  const ttsServers = parseTtsServers(process.env.EDGE_TTS_URLS);
+  const ttsApiKey = (process.env.EDGE_TTS_API_KEY || process.env.SEARXNG_API_KEY || '').trim();
   void prewarmSearchServers(searchConfig.servers, { apiKey: searchConfig.apiKey });
+  void prewarmTtsServers(ttsServers, { apiKey: ttsApiKey });
   res.json({
     status: configured ? 'online' : 'degraded',
     server: 'Express',
@@ -536,6 +545,7 @@ app.get('/api/health', (_req, res) => {
     models: configured ? models : geminiModels,
     configured,
     searchServers: searchConfig.servers,
+    ttsServers: ['local', ...ttsServers],
     voices: VOICES
   });
 });
@@ -698,71 +708,98 @@ app.get('/api/tts', requireAuth, async (req, res) => {
     return;
   }
 
+  const ttsServers = parseTtsServers(process.env.EDGE_TTS_URLS);
+  const ttsApiKey = (process.env.EDGE_TTS_API_KEY || process.env.SEARXNG_API_KEY || '').trim();
+
   try {
     const started = Date.now();
-    const synthesis = await synthesizeSpeechStream(text, language, speed, voice);
-    const cacheable = !synthesis.source.startsWith('bing-http');
-    res.setHeader('Content-Type', 'audio/mpeg');
-    res.setHeader('Cache-Control', cacheable ? 'public, max-age=86400' : 'no-store');
-    res.setHeader('x-fastlearn-tts-source', synthesis.source);
-    const chunks = [];
-    let bytes = 0;
-    const onClose = () => {
-      if (!res.writableEnded) synthesis.stream.destroy?.();
-    };
-    res.on('close', onClose);
+    if (ttsServers.length === 0) {
+      const synthesis = await synthesizeSpeechStream(text, language, speed, voice);
+      const cacheable = !synthesis.source.startsWith('bing-http');
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', cacheable ? 'public, max-age=86400' : 'no-store');
+      res.setHeader('x-fastlearn-tts-source', synthesis.source);
+      const chunks = [];
+      let bytes = 0;
+      const onClose = () => {
+        if (!res.writableEnded) synthesis.stream.destroy?.();
+      };
+      res.on('close', onClose);
 
-    try {
-      for await (const chunk of synthesis.stream) {
-        if (res.destroyed) return;
-        const buffer = Buffer.from(chunk);
-        chunks.push(buffer);
-        bytes += buffer.byteLength;
-        if (!res.write(buffer)) {
-          await waitForResponseDrain(res);
+      try {
+        for await (const chunk of synthesis.stream) {
+          if (res.destroyed) return;
+          const buffer = Buffer.from(chunk);
+          chunks.push(buffer);
+          bytes += buffer.byteLength;
+          if (!res.write(buffer)) {
+            await waitForResponseDrain(res);
+          }
         }
-      }
 
-      if (res.destroyed) return;
-      res.end();
-      if (bytes > 0 && !synthesis.cached && synthesis.source === 'edge') {
-        cacheSpeechResult(synthesis.cacheKey, Buffer.concat(chunks), synthesis.source);
-      }
+        if (res.destroyed) return;
+        res.end();
+        if (bytes > 0 && !synthesis.cached && synthesis.source === 'edge') {
+          cacheSpeechResult(synthesis.cacheKey, Buffer.concat(chunks), synthesis.source);
+        }
 
-      console.log(JSON.stringify({
-        at: new Date().toISOString(),
-        event: 'tts_ok',
-        source: synthesis.source,
-        cached: synthesis.cached,
-        language,
-        chars: text.length,
-        bytes,
-        ms: Date.now() - started
-      }));
-    } catch (streamError) {
-      if (bytes === 0 && synthesis.source === 'edge' && !res.destroyed) {
-        console.warn('[tts] Edge stream failed before audio started; using fallback');
-        const fallback = await synthesizeSpeech(text, language, speed, voice);
-        const fallbackCacheable = !fallback.source.startsWith('bing-http');
-        res.setHeader('Cache-Control', fallbackCacheable ? 'public, max-age=86400' : 'no-store');
-        res.setHeader('x-fastlearn-tts-source', fallback.source);
-        res.send(fallback.buffer);
         console.log(JSON.stringify({
           at: new Date().toISOString(),
           event: 'tts_ok',
-          source: fallback.source,
-          cached: fallback.cached,
+          source: synthesis.source,
+          cached: synthesis.cached,
           language,
           chars: text.length,
-          bytes: fallback.buffer.byteLength,
+          bytes,
           ms: Date.now() - started
         }));
-        return;
+      } catch (streamError) {
+        if (bytes === 0 && synthesis.source === 'edge' && !res.destroyed) {
+          console.warn('[tts] Edge stream failed before audio started; using fallback');
+          const fallback = await synthesizeSpeech(text, language, speed, voice);
+          const fallbackCacheable = !fallback.source.startsWith('bing-http');
+          res.setHeader('Cache-Control', fallbackCacheable ? 'public, max-age=86400' : 'no-store');
+          res.setHeader('x-fastlearn-tts-source', fallback.source);
+          res.send(fallback.buffer);
+          return;
+        }
+        if (!res.destroyed) res.destroy(streamError);
+      } finally {
+        res.removeListener('close', onClose);
       }
-      if (!res.destroyed) res.destroy(streamError);
-    } finally {
-      res.removeListener('close', onClose);
+      return;
     }
+
+    const routed = await executeTtsSingleViaRouter({
+      text,
+      language,
+      speed,
+      voice: voice || '',
+      servers: ttsServers,
+      apiKey: ttsApiKey,
+      synthesizeLocal: async () => {
+        const local = await synthesizeSpeech(text, language, speed, voice);
+        return {
+          audio: new Uint8Array(local.buffer),
+          source: local.source,
+          cacheable: !local.source.startsWith('bing-http')
+        };
+      }
+    });
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Cache-Control', routed.cacheable ? 'public, max-age=86400' : 'no-store');
+    res.setHeader('x-fastlearn-tts-source', routed.source);
+    res.send(Buffer.from(routed.audio));
+    console.log(JSON.stringify({
+      at: new Date().toISOString(),
+      event: 'tts_ok',
+      node: routed.node,
+      source: routed.source,
+      language,
+      chars: text.length,
+      bytes: routed.audio.byteLength,
+      ms: Date.now() - started
+    }));
   } catch (error) {
     console.error('[tts] synthesis failed', error.message);
     if (!res.headersSent) {
@@ -787,19 +824,44 @@ app.post('/api/tts/batch', requireAuth, async (req, res) => {
     return;
   }
 
-  const speeds = Array.isArray(req.body?.speeds) ? req.body.speeds : [1, 0.7, 0.5];
+  const rawSpeeds = Array.isArray(req.body?.speeds) ? req.body.speeds : [1, 0.7, 0.5];
+  const speeds = Array.from(
+    new Set(
+      rawSpeeds
+        .map((item) => {
+          const val = Number.parseFloat(item);
+          return Number.isFinite(val) ? Math.max(0.4, Math.min(1.5, val)) : 1;
+        })
+        .slice(0, 3)
+    )
+  );
   res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
 
+  const ttsServers = parseTtsServers(process.env.EDGE_TTS_URLS);
+  const ttsApiKey = (process.env.EDGE_TTS_API_KEY || process.env.SEARXNG_API_KEY || '').trim();
+
   try {
-    const failed = await synthesizeSpeechBatch(text, language, speeds, voice, async ({ speed, buffer, source }) => {
-      if (res.destroyed) return;
-      const line = JSON.stringify({
-        speed,
-        audioBase64: Buffer.from(buffer).toString('base64'),
-        source
-      });
-      res.write(`${line}\n`);
+    const failed = await executeTtsBatchViaRouter({
+      text,
+      language,
+      speeds,
+      voice: voice || '',
+      servers: ttsServers,
+      apiKey: ttsApiKey,
+      synthesizeLocalBatch: async (requestedSpeeds, emitVariant) =>
+        synthesizeSpeechBatch(text, language, requestedSpeeds, voice, async ({ speed, buffer, source }) => {
+          await emitVariant({ speed, audio: new Uint8Array(buffer), source, voice: voice || '' });
+        }),
+      onVariant: async ({ speed, audio, source }) => {
+        if (res.destroyed) return;
+        const line = JSON.stringify({
+          speed,
+          audioBase64: Buffer.from(audio).toString('base64'),
+          source
+        });
+        res.write(`${line}\n`);
+      }
     });
 
     for (const speed of failed) {

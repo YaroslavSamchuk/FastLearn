@@ -6,6 +6,7 @@ compatibility_flags = ["nodejs_compat"]
 [vars]
 DB_NAME = "fastlearn"
 SEARXNG_URLS = "https://search-swzb.onrender.com,https://search-dhne.onrender.com"
+EDGE_TTS_URLS = ""
 
 [[durable_objects.bindings]]
 name = "MONGO"
