@@ -18,7 +18,7 @@ export const THINKING_MODE_OPTIONS: ThinkingModeOption[] = [
     id: 'auto',
     shortLabel: 'Авто',
     title: 'Автоматичне',
-    description: 'Адаптивний баланс до 6к токенів (роздуми ~3к на Gemini, швидко на Gemma 4).',
+    description: 'Адаптивний баланс до 6к токенів (роздуми ~3к на Gemini 3.5 Flash Lite).',
     dotClass: 'bg-amber-500',
     icon: Sparkles
   },
@@ -42,7 +42,7 @@ export const THINKING_MODE_OPTIONS: ThinkingModeOption[] = [
     id: 'high',
     shortLabel: 'Глибоке',
     title: 'Глибоке (Максимум)',
-    description: 'Розширений ліміт до 10к токенів (роздуми до 8к + пріоритет глибокої моделі).',
+    description: 'Розширений ліміт до 10к токенів (глибокі роздуми до 8к на Gemini 3.5 Flash Lite).',
     dotClass: 'bg-violet-500',
     icon: Cpu
   }

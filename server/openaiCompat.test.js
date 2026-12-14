@@ -177,16 +177,16 @@ test('runOpenAITextCompletion returns clean translated output', async () => {
 });
 
 test('applies tiered reasoning token caps on OpenRouter and effort levels on Groq/Cerebras chat reasoning models', () => {
-  assert.deepEqual(getOpenAIReasoningParams('openrouter', 'google/gemma-4-31b-it:free', 'chat'), {
+  assert.deepEqual(getOpenAIReasoningParams('openrouter', 'nvidia/nemotron-3.5-lightning:free', 'chat'), {
     reasoning: { max_tokens: 3000, exclude: true }
   });
-  assert.deepEqual(getOpenAIReasoningParams('openrouter', 'google/gemma-4-31b-it:free', 'chat', 'medium'), {
+  assert.deepEqual(getOpenAIReasoningParams('openrouter', 'nvidia/nemotron-3.5-lightning:free', 'chat', 'medium'), {
     reasoning: { max_tokens: 4000, exclude: true }
   });
-  assert.deepEqual(getOpenAIReasoningParams('openrouter', 'google/gemma-4-31b-it:free', 'chat', 'minimal'), {
+  assert.deepEqual(getOpenAIReasoningParams('openrouter', 'nvidia/nemotron-3.5-lightning:free', 'chat', 'minimal'), {
     reasoning: { max_tokens: 1000, exclude: true }
   });
-  assert.deepEqual(getOpenAIReasoningParams('openrouter', 'google/gemma-4-31b-it:free', 'fast'), {
+  assert.deepEqual(getOpenAIReasoningParams('openrouter', 'nvidia/nemotron-3.5-lightning:free', 'fast'), {
     reasoning: { max_tokens: 0, exclude: true }
   });
   assert.deepEqual(getOpenAIReasoningParams('groq', 'qwen/qwen3.8-27b', 'chat'), {
@@ -201,7 +201,7 @@ test('applies tiered reasoning token caps on OpenRouter and effort levels on Gro
   assert.deepEqual(getOpenAIReasoningParams('groq', 'qwen/qwen3.8-27b', 'chat', 'high'), {
     reasoning_effort: 'high'
   });
-  assert.deepEqual(getOpenAIReasoningParams('openrouter', 'google/gemma-4-31b-it:free', 'chat', 'high'), {
+  assert.deepEqual(getOpenAIReasoningParams('openrouter', 'nvidia/nemotron-3.5-lightning:free', 'chat', 'high'), {
     reasoning: { max_tokens: 8000, exclude: true }
   });
   assert.deepEqual(getOpenAIReasoningParams('groq', 'llama-3.3-70b-versatile', 'chat'), {});

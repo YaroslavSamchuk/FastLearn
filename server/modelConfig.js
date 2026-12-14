@@ -13,12 +13,7 @@ export const THINKING_MODE_TOKEN_LIMITS = {
 export function normalizeThinkingMode(mode) {
   return mode === 'minimal' || mode === 'medium' || mode === 'high' ? mode : 'auto';
 }
-export const DEFAULT_GEMINI_MODEL_LIST = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-  'gemma-4-31b-it',
-  'gemma-4-26b-a4b-it'
-];
+export const DEFAULT_GEMINI_MODEL_LIST = ['gemini-3.5-flash-lite'];
 export const DEFAULT_GEMINI_MODELS = DEFAULT_GEMINI_MODEL_LIST.join(',');
 
 export const USER_DAILY_MESSAGE_LIMIT = 100;
@@ -27,18 +22,8 @@ export const USER_QUOTA_RESET_MS = 15 * 60 * 60 * 1000;
 export const CHAT_MODEL_QUOTA_TIERS = [
   {
     name: 'flash-lite-3.5',
-    limit: 5,
-    models: ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-31b-it', 'gemma-4-26b-a4b-it']
-  },
-  {
-    name: 'flash-lite-3.1',
-    limit: 10,
-    models: ['gemini-3.1-flash-lite', 'gemma-4-31b-it', 'gemma-4-26b-a4b-it', 'gemini-3.5-flash-lite']
-  },
-  {
-    name: 'gemma-4',
     limit: Infinity,
-    models: ['gemma-4-31b-it', 'gemma-4-26b-a4b-it', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite']
+    models: ['gemini-3.5-flash-lite']
   }
 ];
 
@@ -106,11 +91,9 @@ export function getThinkingTokenBudget(thinkingMode = 'auto') {
 }
 
 /**
- * Selects the ordered model candidates allowed for a user's current 15-hour message index:
- * messages 1-5 -> 3.5-flash-lite (then fallbacks), 6-15 -> 3.1-flash-lite (then gemma-4 & 3.5 rescue),
- * 16+ -> gemma-4-31b-it -> gemma-4-26b-a4b-it (with flash-lite emergency rescue if gemma-4 fails/503s).
- * When thinkingMode === 'high' explicitly (and no PDF/audio requires Gemini first), prioritizes
- * deeper reasoning models (e.g. gemma-4-31b-it or 3.1-flash-lite over 3.5-flash-lite).
+ * Selects the ordered Gemini model candidates for a chat turn, always prioritizing
+ * Gemini 3.5 Flash Lite regardless of message count, attachments, or thinking mode,
+ * while ignoring legacy Gemma entries if present in an environment override.
  */
 export function selectChatModelsForUsage(
   models = DEFAULT_GEMINI_MODEL_LIST,
@@ -120,7 +103,9 @@ export function selectChatModelsForUsage(
   const available = parseModelList(models);
   if (available.length === 0) return [...DEFAULT_GEMINI_MODEL_LIST];
 
-  const byLower = new Map(available.map((m) => [m.toLowerCase(), m]));
+  const nonGemma = available.filter((m) => !/^gemma-/i.test(m));
+  const pool = nonGemma.length > 0 ? nonGemma : available;
+  const byLower = new Map(pool.map((m) => [m.toLowerCase(), m]));
   const used = Math.max(0, Number.isFinite(Number(usedInWindow)) ? Math.floor(Number(usedInWindow)) : 0);
 
   let cumulative = 0;
@@ -136,35 +121,29 @@ export function selectChatModelsForUsage(
   let resolved = activeTier.models
     .map((m) => byLower.get(m.toLowerCase()))
     .filter(Boolean);
-  if (resolved.length === 0) resolved = [...available];
+  if (resolved.length === 0) resolved = [...pool];
 
   const mode = normalizeThinkingMode(options?.thinkingMode);
-  if (mode === 'high' && !options?.hasNonImageBinary) {
+  if (mode === 'high' && !options?.hasNonImageBinary && resolved.length > 1) {
     const deepRank = (model) => {
       const m = model.toLowerCase();
       if (m.includes('pro')) return 0;
-      if (/^gemma-4-31b/.test(m)) return 1;
-      if (m.includes('3.8-flash') || m.includes('3.7-flash') || m.includes('3.6-flash') || m.includes('gemini-4')) return 2;
+      if (m.includes('3.8-flash') || m.includes('3.7-flash') || m.includes('3.6-flash') || m.includes('gemini-4')) return 1;
+      if (m.includes('3.5-flash-lite')) return 2;
       if (m.includes('3.1-flash-lite')) return 3;
-      if (/^gemma-4/.test(m)) return 4;
-      if (m.includes('3.5-flash-lite')) return 5;
-      return 3;
+      return 4;
     };
     resolved = resolved.slice().sort((a, b) => deepRank(a) - deepRank(b));
-  } else if (options && (options.hasBinaryAttachments || options.hasNonImageBinary)) {
-    const geminiFirst = resolved.filter((m) => !/^gemma-/i.test(m));
-    const gemmaLast = resolved.filter((m) => /^gemma-/i.test(m));
-    resolved = [...geminiFirst, ...gemmaLast];
   }
 
-  return resolved.length > 0 ? resolved : available;
+  return resolved.length > 0 ? resolved : pool;
 }
 
 const FAST_MODEL_PRIORITY = [
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
   'gemini-3.1-flash-lite',
   'gemini-3.1-flash-lite-preview',
-  'gemini-flash-lite-latest',
-  'gemini-3.5-flash-lite',
   'gemini-3-flash-preview',
   'gemini-3.6-flash',
   'gemini-3.5-flash',
@@ -173,18 +152,18 @@ const FAST_MODEL_PRIORITY = [
 
 export function getFastModelCandidates(models = DEFAULT_GEMINI_MODEL_LIST, limit = 4) {
   const unique = parseModelList(models);
+  const nonGemma = unique.filter((m) => !/^gemma-/i.test(m));
+  const pool = nonGemma.length > 0 ? nonGemma : unique;
   const rank = (model) => {
     const normalized = model.toLowerCase();
     const exactIdx = FAST_MODEL_PRIORITY.indexOf(normalized);
     if (exactIdx !== -1) return exactIdx;
     if (normalized.includes('flash-lite')) return 20;
     if (normalized.startsWith('gemini-3') && !normalized.includes('3.8') && !normalized.includes('pro')) return 30;
-    if (normalized.startsWith('gemma-4-31b')) return 99;
-    if (normalized.startsWith('gemma-4')) return 90;
     return 50;
   };
 
-  return unique
+  return pool
     .slice()
     .sort((a, b) => rank(a) - rank(b))
     .slice(0, Math.max(1, limit));
@@ -203,8 +182,7 @@ export function getThinkingConfig(model, thinkingMode = 'auto') {
       normalized === 'gemini-flash-lite-latest' ||
       normalized === 'gemini-flash-latest' ||
       /^gemini-3(?:[.-]|$)/.test(normalized) ||
-      /^gemini-4(?:[.-]|$)/.test(normalized) ||
-      /^gemma-4(?:[.-]|$)/.test(normalized)
+      /^gemini-4(?:[.-]|$)/.test(normalized)
     ) {
       return { thinkingLevel: 'minimal' };
     }
@@ -219,8 +197,7 @@ export function getThinkingConfig(model, thinkingMode = 'auto') {
       normalized === 'gemini-flash-lite-latest' ||
       normalized === 'gemini-flash-latest' ||
       /^gemini-3(?:[.-]|$)/.test(normalized) ||
-      /^gemini-4(?:[.-]|$)/.test(normalized) ||
-      /^gemma-4(?:[.-]|$)/.test(normalized)
+      /^gemini-4(?:[.-]|$)/.test(normalized)
     ) {
       return { thinkingLevel: 'high' };
     }
@@ -229,11 +206,6 @@ export function getThinkingConfig(model, thinkingMode = 'auto') {
 
   if (normalized.includes('gemini-2.5') || /^gemini-3-flash-preview(?:-|$)/.test(normalized)) {
     return { thinkingBudget: tokenBudget };
-  }
-
-  if (/^gemma-4(?:[.-]|$)/.test(normalized)) {
-    // Gemma 4 in Gemini API only accepts minimal (off) or high (unbounded), rejecting thinkingBudget/low/medium.
-    return { thinkingLevel: 'minimal' };
   }
 
   if (
@@ -267,8 +239,7 @@ export function getFastThinkingConfig(model) {
 
   if (
     normalized === 'gemini-flash-lite-latest' ||
-    /^gemini-3(?:[.-]|$)/.test(normalized) ||
-    /^gemma-4(?:[.-]|$)/.test(normalized)
+    /^gemini-3(?:[.-]|$)/.test(normalized)
   ) {
     return { thinkingLevel: 'minimal' };
   }
@@ -277,19 +248,17 @@ export function getFastThinkingConfig(model) {
 }
 
 export function getModelRoundTimeoutMs(
-  model,
+  _model,
   round = 0,
-  hasMoreModels = false,
+  _hasMoreModels = false,
   hasBinaryAttachments = false,
   thinkingMode = 'auto'
 ) {
-  const isGemma = /^gemma-4(?:[.-]|$)/i.test(String(model ?? ''));
   const highBoost = normalizeThinkingMode(thinkingMode) === 'high' ? 15_000 : 0;
   if (round === 0) {
-    if (hasBinaryAttachments) return (isGemma && hasMoreModels ? 15_000 : 22_000) + highBoost;
-    return (isGemma && hasMoreModels ? 12_000 : 20_000) + highBoost;
+    return (hasBinaryAttachments ? 22_000 : 20_000) + highBoost;
   }
-  return (isGemma && hasMoreModels ? 22_000 : 32_000) + highBoost;
+  return 32_000 + highBoost;
 }
 
 export function getChatLanguageInstruction(language) {

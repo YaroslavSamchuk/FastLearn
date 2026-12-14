@@ -19,72 +19,45 @@ import {
   selectChatModelsForUsage
 } from './modelConfig.js';
 
-test('configures lightweight, high-limit Gemini/Gemma default models and medium chat thinking settings', () => {
-  assert.deepEqual(DEFAULT_GEMINI_MODEL_LIST, [
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemma-4-31b-it',
-    'gemma-4-26b-a4b-it'
-  ]);
+test('configures Gemini 3.5 Flash Lite default model and medium chat thinking settings', () => {
+  assert.deepEqual(DEFAULT_GEMINI_MODEL_LIST, ['gemini-3.5-flash-lite']);
   assert.deepEqual(getThinkingConfig('gemini-3-flash-preview'), { thinkingBudget: 3000 });
   assert.deepEqual(getThinkingConfig('gemini-3-flash-preview', 'medium'), { thinkingBudget: 4000 });
   assert.deepEqual(getThinkingConfig('gemini-3.6-flash'), { thinkingLevel: 'medium' });
   assert.deepEqual(getThinkingConfig('gemini-4-hydrogen'), { thinkingLevel: 'medium' });
   assert.deepEqual(getThinkingConfig('gemini-3.8-flash'), { thinkingLevel: 'medium' });
   assert.deepEqual(getThinkingConfig('gemini-3.5-flash-lite'), { thinkingLevel: 'medium' });
-  assert.deepEqual(getThinkingConfig('gemini-3.1-flash-lite'), { thinkingLevel: 'medium' });
   assert.deepEqual(getThinkingConfig('gemini-flash-lite-latest'), { thinkingLevel: 'medium' });
 });
 
-test('allocates exact per-user message tiers across 3.5-flash-lite (5), 3.1-flash-lite (10), and gemma-4 (rest)', () => {
-  for (const used of [0, 4]) {
-    assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, used), [
-      'gemini-3.5-flash-lite',
-      'gemini-3.1-flash-lite',
-      'gemma-4-31b-it',
-      'gemma-4-26b-a4b-it'
-    ]);
-  }
-  for (const used of [5, 14]) {
-    assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, used), [
-      'gemini-3.1-flash-lite',
-      'gemma-4-31b-it',
-      'gemma-4-26b-a4b-it',
-      'gemini-3.5-flash-lite'
-    ]);
-  }
-  for (const used of [15, 99]) {
-    assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, used), [
-      'gemma-4-31b-it',
-      'gemma-4-26b-a4b-it',
-      'gemini-3.1-flash-lite',
-      'gemini-3.5-flash-lite'
-    ]);
+test('routes all message counts, attachments, and thinking modes exclusively to gemini-3.5-flash-lite', () => {
+  const legacyEnvModels = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-31b-it', 'gemma-4-26b-a4b-it'];
+  for (const used of [0, 4, 5, 14, 15, 99]) {
+    assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, used), ['gemini-3.5-flash-lite']);
+    assert.deepEqual(selectChatModelsForUsage(legacyEnvModels, used), ['gemini-3.5-flash-lite']);
   }
 
-  assert.equal(getModelRoundTimeoutMs('gemma-4-31b-it', 0, true), 12_000);
-  assert.equal(getModelRoundTimeoutMs('gemma-4-31b-it', 0, true, true), 15_000);
-  assert.equal(getModelRoundTimeoutMs('gemma-4-26b-a4b-it', 0, false), 20_000);
-  assert.equal(getModelRoundTimeoutMs('gemini-3.1-flash-lite', 0, true), 20_000);
+  assert.equal(getModelRoundTimeoutMs('gemini-3.5-flash-lite', 0, false), 20_000);
+  assert.equal(getModelRoundTimeoutMs('gemini-3.5-flash-lite', 0, false, true), 22_000);
+  assert.equal(getModelRoundTimeoutMs('gemini-3.5-flash-lite', 0, false, false, 'high'), 35_000);
+  assert.equal(getModelRoundTimeoutMs('gemini-3.5-flash-lite', 1, false), 32_000);
 
-  assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, 40, { hasBinaryAttachments: true }), [
-    'gemini-3.1-flash-lite',
-    'gemini-3.5-flash-lite',
-    'gemma-4-31b-it',
-    'gemma-4-26b-a4b-it'
-  ]);
-  assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, 40, { hasNonImageBinary: true }), [
-    'gemini-3.1-flash-lite',
-    'gemini-3.5-flash-lite',
-    'gemma-4-31b-it',
-    'gemma-4-26b-a4b-it'
-  ]);
-  assert.deepEqual(selectChatModelsForUsage(DEFAULT_GEMINI_MODEL_LIST, 2, { thinkingMode: 'high' }), [
-    'gemma-4-31b-it',
-    'gemini-3.1-flash-lite',
-    'gemma-4-26b-a4b-it',
-    'gemini-3.5-flash-lite'
-  ]);
+  assert.deepEqual(
+    selectChatModelsForUsage(legacyEnvModels, 40, { hasBinaryAttachments: true }),
+    ['gemini-3.5-flash-lite']
+  );
+  assert.deepEqual(
+    selectChatModelsForUsage(legacyEnvModels, 40, { hasNonImageBinary: true }),
+    ['gemini-3.5-flash-lite']
+  );
+  assert.deepEqual(
+    selectChatModelsForUsage(legacyEnvModels, 2, { thinkingMode: 'high' }),
+    ['gemini-3.5-flash-lite']
+  );
+  assert.deepEqual(
+    selectChatModelsForUsage(['gemini-3.6-flash', 'gemma-4-31b-it'], 10),
+    ['gemini-3.6-flash']
+  );
   assert.equal(getMaxOutputTokensForThinkingMode('minimal'), 3000);
   assert.equal(getMaxOutputTokensForThinkingMode('auto'), 6000);
   assert.equal(getMaxOutputTokensForThinkingMode('medium'), 6000);
@@ -114,21 +87,20 @@ test('allocates exact per-user message tiers across 3.5-flash-lite (5), 3.1-flas
   assert.equal(getQuotaUsedInWindow(upgraded), 8);
 });
 
-test('uses supported thinking settings for Gemma 4 and legacy Gemini models', () => {
+test('uses supported thinking settings for Gemini 3.5 Flash Lite and legacy Gemini models', () => {
   assert.deepEqual(getThinkingConfig('gemini-2.5-flash'), { thinkingBudget: 3000 });
   assert.deepEqual(getThinkingConfig('gemini-2.5-flash', 'medium'), { thinkingBudget: 4000 });
   assert.deepEqual(getThinkingConfig('gemini-3-pro-preview'), { thinkingLevel: 'medium' });
-  assert.deepEqual(getThinkingConfig('gemma-4-26b-a4b-it'), { thinkingLevel: 'minimal' });
-  assert.deepEqual(getThinkingConfig('gemma-4-31b-it'), { thinkingLevel: 'minimal' });
   assert.deepEqual(getThinkingConfig('gemini-3.5-flash-lite', 'minimal'), { thinkingLevel: 'minimal' });
+  assert.deepEqual(getThinkingConfig('gemini-3.5-flash-lite', 'auto'), { thinkingLevel: 'medium' });
+  assert.deepEqual(getThinkingConfig('gemini-3.5-flash-lite', 'medium'), { thinkingLevel: 'medium' });
   assert.deepEqual(getThinkingConfig('gemini-3.5-flash-lite', 'high'), { thinkingLevel: 'high' });
-  assert.deepEqual(getThinkingConfig('gemma-4-31b-it', 'medium'), { thinkingLevel: 'minimal' });
-  assert.deepEqual(getThinkingConfig('gemma-4-31b-it', 'high'), { thinkingLevel: 'high' });
   assert.deepEqual(getThinkingConfig('gemini-2.5-flash', 'minimal'), { thinkingBudget: 1000 });
   assert.deepEqual(getThinkingConfig('gemini-2.5-flash', 'high'), { thinkingBudget: 8000 });
 });
 
 test('uses minimal or supported low thinking for low-latency translation and title calls', () => {
+  assert.deepEqual(getFastThinkingConfig('gemini-3.5-flash-lite'), { thinkingLevel: 'minimal' });
   assert.deepEqual(getFastThinkingConfig('gemini-flash-lite-latest'), { thinkingLevel: 'minimal' });
   assert.deepEqual(getFastThinkingConfig('gemini-3-flash-preview'), { thinkingLevel: 'minimal' });
   assert.deepEqual(getFastThinkingConfig('gemini-3.6-flash'), { thinkingLevel: 'minimal' });
@@ -137,20 +109,17 @@ test('uses minimal or supported low thinking for low-latency translation and tit
   assert.deepEqual(getFastThinkingConfig('gemini-4-hydrogen'), { thinkingLevel: 'low' });
   assert.deepEqual(getFastThinkingConfig('gemini-2.5-flash'), { thinkingBudget: 0 });
   assert.deepEqual(getFastThinkingConfig('gemini-3-pro-preview'), { thinkingLevel: 'low' });
-  assert.deepEqual(getFastThinkingConfig('gemma-4-26b-a4b-it'), { thinkingLevel: 'minimal' });
-  assert.deepEqual(getFastThinkingConfig('gemma-4-31b-it'), { thinkingLevel: 'minimal' });
 });
 
-test('prioritizes Flash-Lite and low-latency Flash models for fast endpoints', () => {
-  assert.deepEqual(getFastModelCandidates(DEFAULT_GEMINI_MODEL_LIST, 4), [
-    'gemini-3.1-flash-lite',
-    'gemini-3.5-flash-lite',
-    'gemma-4-26b-a4b-it',
-    'gemma-4-31b-it'
-  ]);
+test('prioritizes Gemini 3.5 Flash Lite and filters out Gemma for fast endpoints', () => {
+  assert.deepEqual(getFastModelCandidates(DEFAULT_GEMINI_MODEL_LIST, 4), ['gemini-3.5-flash-lite']);
   assert.deepEqual(
     getFastModelCandidates(['gemma-4-31b-it', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'], 3),
-    ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemma-4-31b-it']
+    ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
+  );
+  assert.deepEqual(
+    getFastModelCandidates(['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'], 4),
+    ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
   );
 });
 

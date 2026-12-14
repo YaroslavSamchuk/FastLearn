@@ -21,7 +21,7 @@ test('extracts file, page, and rollingSummary notes via fast Gemini JSON respons
       { role: 'assistant', content: 'Ja, RTX 5090 har 32 GB VRAM.' }
     ],
     geminiKeys: ['fake-key'],
-    geminiModels: ['gemini-3.1-flash-lite'],
+    geminiModels: ['gemini-3.5-flash-lite'],
     fetchImpl: async () =>
       new Response(
         JSON.stringify({
@@ -64,7 +64,7 @@ test('extracts file, page, and rollingSummary notes via fast Gemini JSON respons
     attachments: [{ name: 'notes.txt', mimeType: 'text/plain', size: 42, textContent: 'API port is 8080, token TTL 15h.' }],
     assistantReply: 'Noted.',
     geminiKeys: ['fake-key'],
-    geminiModels: ['gemini-3.1-flash-lite'],
+    geminiModels: ['gemini-3.5-flash-lite'],
     fetchImpl: async () => new Response('Server error', { status: 500 })
   });
 

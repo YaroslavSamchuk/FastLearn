@@ -30,8 +30,6 @@ export const DEFAULT_CEREBRAS_MODELS = [
 
 export const DEFAULT_OPENROUTER_MODELS = [
   'nvidia/nemotron-3.5-lightning:free',
-  'google/gemma-4-26b-a4b-it:free',
-  'google/gemma-4-31b-it:free',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
   'nvidia/nemotron-3.5-super-vl:free',
   'nvidia/nemotron-3-ultra-550b-a55b:free',
@@ -51,7 +49,6 @@ export const DEFAULT_MISTRAL_MODELS = [
 
 export const DEFAULT_CLOUDFLARE_AI_MODELS = [
   '@cf/qwen/qwen3.8-27b',
-  '@cf/google/gemma-4-26b-a4b-it',
   '@cf/qwen/qwen3-30b-a3b-fp8',
   '@cf/mistralai/mistral-small-3.1-24b-instruct',
   '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
