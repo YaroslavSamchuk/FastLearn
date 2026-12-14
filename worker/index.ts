@@ -1322,7 +1322,7 @@ async function generateReply(
             text,
             model,
             meta: {
-              workerVersion: '2026.12.13-v3',
+              workerVersion: '2026.12.14-v1',
               model,
               thinkingMode,
               thinkingConfig,
@@ -1406,7 +1406,7 @@ async function generateReply(
         text: cleanFallback,
         model: fallback.model,
         meta: {
-          workerVersion: '2026.12.13-v3',
+          workerVersion: '2026.12.14-v1',
           model: fallback.model,
           thinkingMode,
           cachedTokens: fallback.cachedTokens ?? 0
@@ -2804,7 +2804,7 @@ async function routeApi(
     return json({
       status: configured ? 'online' : 'degraded',
       edge: 'Cloudflare Worker',
-      version: '2026.12.13-v3',
+      version: '2026.12.14-v1',
       contextCaching: true,
       thinkingModes: THINKING_MODES,
       provider: providers.join(', ') || 'Google Gemini',
