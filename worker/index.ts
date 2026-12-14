@@ -85,6 +85,7 @@ import {
   resolveVoice
 } from '../server/ttsConfig.js';
 import {
+  DEFAULT_TTS_SERVERS,
   TtsRouterState,
   executeTtsBatchViaRouter,
   executeTtsSingleViaRouter,
@@ -1322,7 +1323,7 @@ async function generateReply(
             text,
             model,
             meta: {
-              workerVersion: '2026.12.14-v1',
+              workerVersion: '2026.12.14-v2',
               model,
               thinkingMode,
               thinkingConfig,
@@ -1406,7 +1407,7 @@ async function generateReply(
         text: cleanFallback,
         model: fallback.model,
         meta: {
-          workerVersion: '2026.12.14-v1',
+          workerVersion: '2026.12.14-v2',
           model: fallback.model,
           thinkingMode,
           cachedTokens: fallback.cachedTokens ?? 0
@@ -2199,7 +2200,7 @@ async function handleTts(url: URL, env: Env, id: string, ctx?: ExecutionContext)
   const cached = await readCachedTts(cacheKey, id, language, voice, text.length);
   if (cached) return cached;
 
-  const ttsServers = parseTtsServers(env.EDGE_TTS_URLS);
+  const ttsServers = parseTtsServers(env.EDGE_TTS_URLS ?? DEFAULT_TTS_SERVERS);
   const ttsApiKey = (env.EDGE_TTS_API_KEY ?? env.SEARXNG_API_KEY ?? '').trim();
   const coordinator = createDurableTtsCoordinator(env);
 
@@ -2258,7 +2259,7 @@ async function handleTtsBatch(request: Request, env: Env, id: string, ctx?: Exec
   const encoder = new TextEncoder();
   const clipped = text.length > MAX_TTS_CHARS ? text.slice(0, MAX_TTS_CHARS) : text;
   const chunks = splitTtsText(clipped, TTS_CHUNK_CHARS);
-  const ttsServers = parseTtsServers(env.EDGE_TTS_URLS);
+  const ttsServers = parseTtsServers(env.EDGE_TTS_URLS ?? DEFAULT_TTS_SERVERS);
   const ttsApiKey = (env.EDGE_TTS_API_KEY ?? env.SEARXNG_API_KEY ?? '').trim();
   const coordinator = createDurableTtsCoordinator(env);
 
@@ -2793,7 +2794,7 @@ async function routeApi(
     ];
     const configured = providers.length > 0;
     const searchServers = parseSearchServers(env.SEARXNG_URLS);
-    const ttsServers = parseTtsServers(env.EDGE_TTS_URLS);
+    const ttsServers = parseTtsServers(env.EDGE_TTS_URLS ?? DEFAULT_TTS_SERVERS);
     const warmSearch = prewarmSearchServers(searchServers, {
       apiKey: (env.SEARXNG_API_KEY ?? '').trim()
     });
@@ -2804,7 +2805,7 @@ async function routeApi(
     return json({
       status: configured ? 'online' : 'degraded',
       edge: 'Cloudflare Worker',
-      version: '2026.12.14-v1',
+      version: '2026.12.14-v2',
       contextCaching: true,
       thinkingModes: THINKING_MODES,
       provider: providers.join(', ') || 'Google Gemini',

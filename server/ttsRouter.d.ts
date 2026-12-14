@@ -1,3 +1,4 @@
+export const DEFAULT_TTS_SERVERS: string[];
 export const DEFAULT_TTS_COOLDOWN_MS: number;
 export const DEFAULT_TTS_RATE_LIMIT_COOLDOWN_MS: number;
 export const DEFAULT_TTS_MAX_COOLDOWN_MS: number;

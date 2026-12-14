@@ -22,6 +22,7 @@ import {
 } from './historyCompactor.js';
 import { prewarmSearchServers } from './searchRouter.js';
 import {
+  DEFAULT_TTS_SERVERS,
   executeTtsBatchViaRouter,
   executeTtsSingleViaRouter,
   parseTtsServers,
@@ -533,7 +534,7 @@ app.get('/api/health', (_req, res) => {
     ...openAiTargets.flatMap((target) => target.models.map((model) => `${target.id}:${model}`))
   ];
   const configured = providers.length > 0;
-  const ttsServers = parseTtsServers(process.env.EDGE_TTS_URLS);
+  const ttsServers = parseTtsServers(process.env.EDGE_TTS_URLS ?? DEFAULT_TTS_SERVERS);
   const ttsApiKey = (process.env.EDGE_TTS_API_KEY || process.env.SEARXNG_API_KEY || '').trim();
   void prewarmSearchServers(searchConfig.servers, { apiKey: searchConfig.apiKey });
   void prewarmTtsServers(ttsServers, { apiKey: ttsApiKey });
@@ -708,7 +709,7 @@ app.get('/api/tts', requireAuth, async (req, res) => {
     return;
   }
 
-  const ttsServers = parseTtsServers(process.env.EDGE_TTS_URLS);
+  const ttsServers = parseTtsServers(process.env.EDGE_TTS_URLS ?? DEFAULT_TTS_SERVERS);
   const ttsApiKey = (process.env.EDGE_TTS_API_KEY || process.env.SEARXNG_API_KEY || '').trim();
 
   try {
@@ -838,7 +839,7 @@ app.post('/api/tts/batch', requireAuth, async (req, res) => {
   res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
 
-  const ttsServers = parseTtsServers(process.env.EDGE_TTS_URLS);
+  const ttsServers = parseTtsServers(process.env.EDGE_TTS_URLS ?? DEFAULT_TTS_SERVERS);
   const ttsApiKey = (process.env.EDGE_TTS_API_KEY || process.env.SEARXNG_API_KEY || '').trim();
 
   try {

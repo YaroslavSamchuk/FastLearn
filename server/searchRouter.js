@@ -9,7 +9,9 @@ import {
 
 export const DEFAULT_SEARCH_SERVERS = [
   'https://search-swzb.onrender.com',
-  'https://search-dhne.onrender.com'
+  'https://search-dhne.onrender.com',
+  'https://searchedgetts.samchukyaroslavofficial1.workers.dev',
+  'https://searchedgetts1.samchukyaroslavofficial2.workers.dev'
 ];
 
 export const MAX_WEB_SEARCHES_PER_MESSAGE = 6;

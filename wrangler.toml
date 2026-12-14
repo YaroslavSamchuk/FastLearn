@@ -5,7 +5,7 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 DB_NAME = "fastlearn"
-SEARXNG_URLS = "https://search-swzb.onrender.com,https://search-dhne.onrender.com"
+SEARXNG_URLS = "https://search-swzb.onrender.com,https://search-dhne.onrender.com,https://searchedgetts.samchukyaroslavofficial1.workers.dev,https://searchedgetts1.samchukyaroslavofficial2.workers.dev"
 EDGE_TTS_URLS = "https://searchedgetts.samchukyaroslavofficial1.workers.dev,https://searchedgetts1.samchukyaroslavofficial2.workers.dev"
 
 [[durable_objects.bindings]]

@@ -1,5 +1,10 @@
 // language: JavaScript, file: server/ttsRouter.js, target: Node.js & Cloudflare Workers
 
+export const DEFAULT_TTS_SERVERS = [
+  'https://searchedgetts.samchukyaroslavofficial1.workers.dev',
+  'https://searchedgetts1.samchukyaroslavofficial2.workers.dev'
+];
+
 export const DEFAULT_TTS_COOLDOWN_MS = 20_000;
 export const DEFAULT_TTS_RATE_LIMIT_COOLDOWN_MS = 45_000;
 export const DEFAULT_TTS_MAX_COOLDOWN_MS = 120_000;
