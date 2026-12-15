@@ -139,6 +139,7 @@ test('locks practice to the selected language with strict i+1 calibration and he
   assert.match(BASE_PROMPTS.da, /Rettet:/);
   assert.match(BASE_PROMPTS.da, /Forklaring:/);
   assert.match(BASE_PROMPTS.da, /Mere naturligt:/);
+  assert.match(BASE_PROMPTS.da, /RIG FORMATERING \(MARKDOWN\)/);
   assert.doesNotMatch(BASE_PROMPTS.da, /Svar normalt på dansk|Виправлено:|Розмовніше:/);
 
   const enInstruction = getChatLanguageInstruction('en');
@@ -150,6 +151,7 @@ test('locks practice to the selected language with strict i+1 calibration and he
   assert.match(BASE_PROMPTS.en, /Corrected:/);
   assert.match(BASE_PROMPTS.en, /Why:/);
   assert.match(BASE_PROMPTS.en, /More natural:/);
+  assert.match(BASE_PROMPTS.en, /RICH FORMATTING \(MARKDOWN\)/);
   assert.doesNotMatch(BASE_PROMPTS.en, /Normally answer in English|Виправлено:|Розмовніше:/);
 });
 

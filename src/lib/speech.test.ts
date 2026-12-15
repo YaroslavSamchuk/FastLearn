@@ -46,4 +46,8 @@ test('strips non-target and UI correction labels from English speech text', () =
     toSpeechText('«slappe af» означає розслаблятися.\n\nDet er godt at slappe af (відпочити).', 'da'),
     'Det er godt at slappe af.'
   );
+  assert.equal(
+    toSpeechText('## Eksempel\n\n> [!TIP] ==Godt== ord!\n\n| Ord | Eksempel |\n| --- | --- |\n| `hej` | Hej med dig! |', 'da'),
+    'Eksempel Godt ord! Ord Eksempel hej Hej med dig!'
+  );
 });

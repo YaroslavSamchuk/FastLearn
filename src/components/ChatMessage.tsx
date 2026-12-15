@@ -243,18 +243,20 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                 )}
               </div>
             )}
-            {mainText && (
+            {mainText ? (
               <SelectableText
                 text={mainText}
                 messageId={baseMessageId}
                 isStreaming={isStreaming}
+                showCaret={isStreaming}
               />
-            )}
-            {isStreaming && (
-              <span
-                className="ml-1 inline-block h-[1em] w-[7px] translate-y-[2px] animate-caret bg-amber-500"
-                aria-hidden="true"
-              />
+            ) : (
+              isStreaming && (
+                <span
+                  className="ml-1 inline-block h-[1em] w-[7px] translate-y-[2px] animate-caret bg-amber-500"
+                  aria-hidden="true"
+                />
+              )
             )}
           </div>
         </div>
