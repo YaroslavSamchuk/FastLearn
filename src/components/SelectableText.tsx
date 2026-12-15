@@ -57,17 +57,23 @@ const CALLOUT_STYLES: Record<
   }
 };
 
-function buildTokenStyleClasses(style: InlineStyle): string {
+function buildTokenStyleClasses(style: InlineStyle, isSelected: boolean): string {
   const classes: string[] = [];
-  if (style.bold) classes.push('font-semibold text-[#11100e] dark:text-[#faf8f4]');
+  if (style.bold) {
+    classes.push(isSelected ? 'font-semibold' : 'font-semibold text-[#11100e] dark:text-[#faf8f4]');
+  }
   if (style.italic) classes.push('italic');
-  if (style.strike) classes.push('line-through opacity-75');
+  if (style.strike) classes.push(isSelected ? 'line-through' : 'line-through opacity-75');
   if (style.underline) {
     classes.push(
-      'underline decoration-amber-600/70 dark:decoration-amber-400/70 underline-offset-[3px]'
+      isSelected
+        ? 'underline decoration-[#1c1917]/60 underline-offset-[3px]'
+        : 'underline decoration-amber-600/70 dark:decoration-amber-400/70 underline-offset-[3px]'
     );
   }
-  if (style.small) classes.push('text-[0.84em] text-[#57534e] dark:text-[#a8a29a]');
+  if (style.small) {
+    classes.push(isSelected ? 'text-[0.84em]' : 'text-[0.84em] text-[#57534e] dark:text-[#a8a29a]');
+  }
   if (style.sub) classes.push('text-[0.76em] align-sub');
   if (style.sup) classes.push('text-[0.76em] align-super');
   return classes.join(' ');
@@ -267,9 +273,9 @@ export const SelectableText: React.FC<SelectableTextProps> = ({
         onPointerDown={(e) => handlePointerDown(e, token.index)}
         className={`inline cursor-pointer rounded-[3px] py-[1px] ${
           isSelected
-            ? 'bg-amber-300/90 text-[#1c1917] dark:bg-amber-400 dark:text-[#161513]'
+            ? 'bg-amber-300/90 !text-[#1c1917] dark:bg-amber-400 dark:!text-[#161513]'
             : '[@media(hover:hover)]:hover:bg-black/[0.06] dark:[@media(hover:hover)]:hover:bg-white/[0.09]'
-        } ${buildTokenStyleClasses(style)}`}
+        } ${buildTokenStyleClasses(style, isSelected)}`}
       >
         {token.text}
       </span>
