@@ -470,6 +470,16 @@ export async function synthesizeSpeechBatch(text, language = 'da', speeds = [1, 
   return [...pending];
 }
 
+export function peekCachedSpeech(text, language = 'da', speed = 1, voiceName = null) {
+  const cleanText = String(text || '').trim();
+  if (!cleanText) return null;
+  const parsedSpeed = Number.parseFloat(speed);
+  const safeSpeed = Number.isFinite(parsedSpeed) ? Math.max(0.4, Math.min(1.5, parsedSpeed)) : 1;
+  const voice = resolveVoice(language, voiceName);
+  const cacheKey = `${language}:${safeSpeed}:${voice}:${cleanText}`;
+  return readCache(cacheKey);
+}
+
 export function cacheSpeechResult(cacheKey, buffer, source) {
   writeCache(cacheKey, { buffer, source });
 }

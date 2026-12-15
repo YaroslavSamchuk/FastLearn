@@ -325,6 +325,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
 
           tasks.push(
             (async () => {
+              let firstAbortedOrSuperseded = false;
               if (firstMissing.length > 0) {
                 await loadSpeechAudioVariants(
                   language,
@@ -333,10 +334,21 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
                   (speed) => fetchSpeechAudio(speechText, language, speed, controller.signal, voice || undefined),
                   speechCallbacks,
                   voice
-                ).catch(() => {});
+                ).catch((reason: unknown) => {
+                  if (reason instanceof DOMException && reason.name === 'AbortError') {
+                    firstAbortedOrSuperseded = true;
+                  }
+                });
               }
 
-              if (!active || controller.signal.aborted || secondaryMissing.length === 0) return;
+              if (
+                !active ||
+                controller.signal.aborted ||
+                firstAbortedOrSuperseded ||
+                secondaryMissing.length === 0
+              ) {
+                return;
+              }
 
               const unstartedSecondary = secondaryMissing.filter(
                 (speed) =>

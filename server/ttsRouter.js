@@ -12,6 +12,31 @@ export const DEFAULT_TTS_TIMEOUT_MS = 10_000;
 export const DEFAULT_TTS_BATCH_TIMEOUT_MS = 14_000;
 export const TTS_PREWARM_INTERVAL_MS = 4 * 60 * 1000;
 
+export const DEFAULT_TTS_ENDPOINT_WINDOW_MS = 15_000;
+export const DEFAULT_TTS_ENDPOINT_MAX_REQUESTS = 3;
+export const DEFAULT_TTS_ENDPOINT_MAX_WAIT_MS = 16_000;
+
+export const DEFAULT_TTS_USER_WINDOW_MS = 10_000;
+export const DEFAULT_TTS_USER_MAX_REQUESTS = 4;
+
+export class TtsSupersededError extends Error {
+  constructor(message = 'TTS request replaced by a newer request') {
+    super(message);
+    this.name = 'TtsSupersededError';
+    this.status = 409;
+    this.superseded = true;
+  }
+}
+
+export class TtsRateLimitError extends Error {
+  constructor(message = 'Edge TTS endpoints are temporarily rate-limited', retryAfterMs = 1000) {
+    super(message);
+    this.name = 'TtsRateLimitError';
+    this.status = 429;
+    this.retryAfterMs = Math.max(0, Number(retryAfterMs) || 0);
+  }
+}
+
 export function parseTtsServers(rawUrls) {
   const input = Array.isArray(rawUrls) ? rawUrls.join(',') : String(rawUrls || '');
   if (!input.trim()) return [];
@@ -47,6 +72,39 @@ function buildAuthHeaders(apiKey, extra = {}) {
   return headers;
 }
 
+function createAbortError(signal) {
+  if (signal?.reason instanceof Error) return signal.reason;
+  if (typeof DOMException === 'function') {
+    return new DOMException('Aborted', 'AbortError');
+  }
+  const err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function waitWithAbort(ms, signal) {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) return Promise.reject(createAbortError(signal));
+
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError(signal));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function pruneTimestamps(timestamps, cutoff) {
+  while (timestamps.length > 0 && timestamps[0] <= cutoff) {
+    timestamps.shift();
+  }
+}
+
 function createNodeRecord(id) {
   return {
     id,
@@ -56,26 +114,47 @@ function createNodeRecord(id) {
     totalSuccesses: 0,
     totalErrors: 0,
     lastError: '',
-    lastUsedAt: 0
+    lastUsedAt: 0,
+    requestTimestamps: []
+  };
+}
+
+function createUserRecord() {
+  return {
+    timestamps: [],
+    ticketSeq: 0,
+    queuedTicketId: 0,
+    lastSeenAt: 0,
+    waiter: null
   };
 }
 
 /**
  * Stateful multi-node Edge TTS router coordinating the local Worker/server node plus
- * any configured remote SearchEdgeTTS instances with round-robin balancing and cooldown backoff.
+ * any configured remote SearchEdgeTTS instances with strict per-request rotation,
+ * 3 req/15s per-endpoint window enforcement, and 4 req/10s per-user single-slot latest-wins queueing.
  */
 export class TtsRouterState {
   constructor({
     servers = [],
     cooldownMs = DEFAULT_TTS_COOLDOWN_MS,
     rateLimitCooldownMs = DEFAULT_TTS_RATE_LIMIT_COOLDOWN_MS,
-    maxCooldownMs = DEFAULT_TTS_MAX_COOLDOWN_MS
+    maxCooldownMs = DEFAULT_TTS_MAX_COOLDOWN_MS,
+    endpointWindowMs = DEFAULT_TTS_ENDPOINT_WINDOW_MS,
+    endpointMaxRequests = DEFAULT_TTS_ENDPOINT_MAX_REQUESTS,
+    userWindowMs = DEFAULT_TTS_USER_WINDOW_MS,
+    userMaxRequests = DEFAULT_TTS_USER_MAX_REQUESTS
   } = {}) {
     this.cooldownMs = cooldownMs;
     this.rateLimitCooldownMs = rateLimitCooldownMs;
     this.maxCooldownMs = maxCooldownMs;
+    this.endpointWindowMs = endpointWindowMs;
+    this.endpointMaxRequests = endpointMaxRequests;
+    this.userWindowMs = userWindowMs;
+    this.userMaxRequests = userMaxRequests;
     this.nodeIds = ['local'];
     this.nodes = new Map([['local', createNodeRecord('local')]]);
+    this.users = new Map();
     this.cursor = 0;
     this.syncServers(servers);
   }
@@ -94,36 +173,105 @@ export class TtsRouterState {
     }
   }
 
-  selectOrderedNodes(now = Date.now()) {
-    const ready = [];
-    const cooling = [];
-    for (const id of this.nodeIds) {
+  pruneEndpointWindows(now = Date.now()) {
+    const cutoff = now - this.endpointWindowMs;
+    for (const rec of this.nodes.values()) {
+      pruneTimestamps(rec.requestTimestamps, cutoff);
+    }
+  }
+
+  computeNodeWaitMs(rec, now) {
+    const cooldownWait = rec.cooldownUntil > now ? rec.cooldownUntil - now : 0;
+    const windowWait =
+      rec.requestTimestamps.length >= this.endpointMaxRequests && rec.requestTimestamps.length > 0
+        ? Math.max(1, rec.requestTimestamps[0] + this.endpointWindowMs - now)
+        : 0;
+    return Math.max(cooldownWait, windowWait);
+  }
+
+  /**
+   * Picks the next available endpoint strictly rotating around `nodeIds` while enforcing
+   * both cooldown backoff and the per-endpoint sliding window (`3 req / 15s`).
+   */
+  acquireNextNode({ excludeIds = [], includeLocal = true } = {}, now = Date.now()) {
+    this.pruneEndpointWindows(now);
+    const excluded = new Set(Array.isArray(excludeIds) ? excludeIds : []);
+    if (!includeLocal) excluded.add('local');
+
+    const count = this.nodeIds.length;
+    for (let offset = 0; offset < count; offset += 1) {
+      const idx = (this.cursor + offset) % count;
+      const id = this.nodeIds[idx];
+      if (excluded.has(id)) continue;
       const rec = this.nodes.get(id);
       if (!rec) continue;
-      if (now >= rec.cooldownUntil) {
-        ready.push(rec);
-      } else {
-        cooling.push(rec);
-      }
-    }
+      if (now < rec.cooldownUntil) continue;
+      if (rec.requestTimestamps.length >= this.endpointMaxRequests) continue;
 
-    let orderedReady = [];
-    if (ready.length > 0) {
-      const start = this.cursor % ready.length;
-      this.cursor = (this.cursor + 1) % Math.max(1, this.nodeIds.length);
-      for (let i = 0; i < ready.length; i += 1) {
-        orderedReady.push(ready[(start + i) % ready.length]);
-      }
-    }
-
-    cooling.sort((a, b) => a.cooldownUntil - b.cooldownUntil);
-    const ordered = [...orderedReady, ...cooling];
-    for (const rec of ordered) {
+      this.cursor = (idx + 1) % Math.max(1, count);
+      rec.requestTimestamps.push(now);
       rec.totalRequests += 1;
       rec.lastUsedAt = now;
+      return {
+        nodeId: rec.id,
+        waitMs: 0,
+        remainingQuota: Math.max(0, this.endpointMaxRequests - rec.requestTimestamps.length)
+      };
     }
+
+    let minWaitMs = null;
+    for (const id of this.nodeIds) {
+      if (excluded.has(id)) continue;
+      const rec = this.nodes.get(id);
+      if (!rec) continue;
+      const wait = this.computeNodeWaitMs(rec, now);
+      if (wait > 0 && (minWaitMs === null || wait < minWaitMs)) {
+        minWaitMs = wait;
+      }
+    }
+
     return {
-      nodes: ordered.map((rec) => rec.id)
+      nodeId: null,
+      waitMs: minWaitMs ?? 0,
+      remainingQuota: 0
+    };
+  }
+
+  selectOrderedNodes(now = Date.now()) {
+    this.pruneEndpointWindows(now);
+    const count = this.nodeIds.length;
+    const ready = [];
+    const rateLimited = [];
+    const cooling = [];
+
+    for (let offset = 0; offset < count; offset += 1) {
+      const idx = (this.cursor + offset) % count;
+      const rec = this.nodes.get(this.nodeIds[idx]);
+      if (!rec) continue;
+      if (now < rec.cooldownUntil) {
+        cooling.push({ rec, idx });
+      } else if (rec.requestTimestamps.length >= this.endpointMaxRequests) {
+        rateLimited.push({ rec, idx });
+      } else {
+        ready.push({ rec, idx });
+      }
+    }
+
+    rateLimited.sort(
+      (a, b) =>
+        (a.rec.requestTimestamps[0] ?? 0) - (b.rec.requestTimestamps[0] ?? 0)
+    );
+    cooling.sort((a, b) => a.rec.cooldownUntil - b.rec.cooldownUntil);
+
+    const orderedEntries = [...ready, ...rateLimited, ...cooling];
+    if (ready.length > 0) {
+      this.cursor = (ready[0].idx + 1) % Math.max(1, count);
+    } else if (orderedEntries.length > 0) {
+      this.cursor = (orderedEntries[0].idx + 1) % Math.max(1, count);
+    }
+
+    return {
+      nodes: orderedEntries.map((entry) => entry.rec.id)
     };
   }
 
@@ -151,14 +299,19 @@ export class TtsRouterState {
   }
 
   snapshot(now = Date.now()) {
+    this.pruneEndpointWindows(now);
     return this.nodeIds.map((id) => {
       const rec = this.nodes.get(id);
       if (!rec) return { id, status: 'unknown' };
       const cooldownRemainingMs = Math.max(0, rec.cooldownUntil - now);
+      const windowRequests = rec.requestTimestamps.length;
+      const isRateLimited = cooldownRemainingMs === 0 && windowRequests >= this.endpointMaxRequests;
       return {
         id: rec.id,
-        status: cooldownRemainingMs > 0 ? 'cooldown' : 'ready',
+        status: cooldownRemainingMs > 0 ? 'cooldown' : isRateLimited ? 'rate_limited' : 'ready',
         cooldownRemainingMs,
+        windowRequests,
+        windowLimit: this.endpointMaxRequests,
         consecutiveErrors: rec.consecutiveErrors,
         totalRequests: rec.totalRequests,
         totalSuccesses: rec.totalSuccesses,
@@ -167,22 +320,270 @@ export class TtsRouterState {
       };
     });
   }
+
+  getOrCreateUser(userId, now = Date.now()) {
+    const key = typeof userId === 'string' && userId.trim() ? userId.trim() : 'anonymous';
+    if (this.users.size > 500) {
+      const staleCutoff = now - Math.max(60_000, this.userWindowMs * 4);
+      for (const [k, existing] of this.users.entries()) {
+        if (k !== key && existing.lastSeenAt < staleCutoff && !existing.queuedTicketId && !existing.waiter) {
+          this.users.delete(k);
+        }
+      }
+    }
+    let rec = this.users.get(key);
+    if (!rec) {
+      rec = createUserRecord();
+      this.users.set(key, rec);
+    }
+    rec.lastSeenAt = now;
+    pruneTimestamps(rec.timestamps, now - this.userWindowMs);
+    return rec;
+  }
+
+  /**
+   * Checks a user's 4 req/10s quota. When full, puts the request into a 1-slot queue
+   * replacing any previously queued ticket (latest-wins) so accidental selections drop cleanly.
+   */
+  enterUserQueue({ userId = 'anonymous' } = {}, now = Date.now()) {
+    const rec = this.getOrCreateUser(userId, now);
+
+    if (rec.waiter) {
+      const prevWaiter = rec.waiter;
+      rec.waiter = null;
+      prevWaiter.resolve({ status: 'superseded' });
+    }
+
+    if (rec.timestamps.length < this.userMaxRequests) {
+      rec.queuedTicketId = 0;
+      rec.ticketSeq += 1;
+      rec.timestamps.push(now);
+      return {
+        status: 'ready',
+        ticketId: rec.ticketSeq,
+        waitMs: 0,
+        remaining: Math.max(0, this.userMaxRequests - rec.timestamps.length)
+      };
+    }
+
+    rec.ticketSeq += 1;
+    const ticketId = rec.ticketSeq;
+    rec.queuedTicketId = ticketId;
+    const oldestTs = rec.timestamps[0] ?? now;
+    const waitMs = Math.max(15, oldestTs + this.userWindowMs - now);
+
+    return {
+      status: 'queued',
+      ticketId,
+      waitMs,
+      remaining: 0
+    };
+  }
+
+  claimUserQueue({ userId = 'anonymous', ticketId } = {}, now = Date.now()) {
+    const rec = this.getOrCreateUser(userId, now);
+    if (!ticketId || rec.queuedTicketId !== ticketId) {
+      return { status: 'superseded', ticketId: Number(ticketId) || 0, waitMs: 0, remaining: 0 };
+    }
+
+    if (rec.timestamps.length < this.userMaxRequests) {
+      rec.queuedTicketId = 0;
+      rec.timestamps.push(now);
+      return {
+        status: 'ready',
+        ticketId,
+        waitMs: 0,
+        remaining: Math.max(0, this.userMaxRequests - rec.timestamps.length)
+      };
+    }
+
+    const oldestTs = rec.timestamps[0] ?? now;
+    return {
+      status: 'queued',
+      ticketId,
+      waitMs: Math.max(15, oldestTs + this.userWindowMs - now),
+      remaining: 0
+    };
+  }
+
+  cancelUserQueue({ userId = 'anonymous', ticketId } = {}) {
+    const key = typeof userId === 'string' && userId.trim() ? userId.trim() : 'anonymous';
+    const rec = this.users.get(key);
+    if (!rec) return { ok: true };
+    if (!ticketId || rec.queuedTicketId === ticketId) {
+      rec.queuedTicketId = 0;
+    }
+    if (rec.waiter && (!ticketId || rec.waiter.ticketId === ticketId)) {
+      const waiter = rec.waiter;
+      rec.waiter = null;
+      waiter.resolve({ status: 'superseded' });
+    }
+    return { ok: true };
+  }
+
+  async waitUserQueue({ userId = 'anonymous', ticketId } = {}) {
+    while (true) {
+      const claim = this.claimUserQueue({ userId, ticketId }, Date.now());
+      if (claim.status === 'ready' || claim.status === 'superseded') {
+        return claim;
+      }
+
+      const key = typeof userId === 'string' && userId.trim() ? userId.trim() : 'anonymous';
+      const rec = this.users.get(key);
+      if (!rec || rec.queuedTicketId !== ticketId) {
+        return { status: 'superseded', ticketId, waitMs: 0, remaining: 0 };
+      }
+
+      const event = await new Promise((resolve) => {
+        if (rec.waiter) {
+          const prev = rec.waiter;
+          rec.waiter = null;
+          prev.resolve({ status: 'superseded' });
+        }
+
+        let settled = false;
+        const finish = (outcome) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (rec.waiter?.ticketId === ticketId) {
+            rec.waiter = null;
+          }
+          resolve(outcome);
+        };
+
+        const timer = setTimeout(() => finish({ status: 'timer' }), claim.waitMs + 5);
+        rec.waiter = {
+          ticketId,
+          resolve: finish
+        };
+      });
+
+      if (event.status === 'superseded') {
+        return { status: 'superseded', ticketId, waitMs: 0, remaining: 0 };
+      }
+    }
+  }
+
+  userSnapshot(userId = 'anonymous', now = Date.now()) {
+    const rec = this.getOrCreateUser(userId, now);
+    return {
+      windowRequests: rec.timestamps.length,
+      windowLimit: this.userMaxRequests,
+      hasQueuedRequest: rec.queuedTicketId > 0,
+      queuedTicketId: rec.queuedTicketId
+    };
+  }
 }
 
 export function createInMemoryTtsCoordinator(state = new TtsRouterState()) {
   return {
+    async acquire(payload = {}) {
+      if (Array.isArray(payload.servers)) state.syncServers(payload.servers);
+      return state.acquireNextNode(
+        { excludeIds: payload.excludeIds, includeLocal: payload.includeLocal },
+        payload.now ?? Date.now()
+      );
+    },
     async select({ servers = [] } = {}) {
       if (Array.isArray(servers)) state.syncServers(servers);
       return state.selectOrderedNodes();
     },
     async report(outcome) {
       state.reportOutcome(outcome);
+    },
+    async enterUser(payload = {}) {
+      return state.enterUserQueue(payload, payload.now ?? Date.now());
+    },
+    async claimUser(payload = {}) {
+      return state.claimUserQueue(payload, payload.now ?? Date.now());
+    },
+    async waitUser(payload = {}) {
+      return state.waitUserQueue(payload);
+    },
+    async cancelUser(payload = {}) {
+      return state.cancelUserQueue(payload);
     }
   };
 }
 
 const defaultProcessTtsState = new TtsRouterState();
 export const defaultTtsCoordinator = createInMemoryTtsCoordinator(defaultProcessTtsState);
+
+/**
+ * Enforces the per-user 4 req/10s limit and single-slot latest-wins queue.
+ * Resolves when the request can execute, or throws TtsSupersededError if a newer request replaced it.
+ */
+export async function acquireUserTtsSlot({
+  userId = 'anonymous',
+  coordinator = defaultTtsCoordinator,
+  signal
+} = {}) {
+  if (signal?.aborted) throw createAbortError(signal);
+  if (typeof coordinator?.enterUser !== 'function') {
+    return { status: 'ready', queued: false, ticketId: 0 };
+  }
+
+  const entered = await coordinator.enterUser({ userId });
+  if (entered.status === 'ready') {
+    return { status: 'ready', queued: false, ticketId: entered.ticketId };
+  }
+
+  const ticketId = entered.ticketId;
+  const onAbort = () => {
+    if (typeof coordinator.cancelUser === 'function') {
+      void Promise.resolve(coordinator.cancelUser({ userId, ticketId })).catch(() => {});
+    }
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    if (typeof coordinator.waitUser === 'function') {
+      let rejectAbort;
+      const abortPromise = new Promise((_, reject) => {
+        if (signal?.aborted) {
+          reject(createAbortError(signal));
+          return;
+        }
+        rejectAbort = () => reject(createAbortError(signal));
+        signal?.addEventListener('abort', rejectAbort, { once: true });
+      });
+
+      try {
+        const result = await Promise.race([
+          coordinator.waitUser({ userId, ticketId, waitMs: entered.waitMs }),
+          abortPromise
+        ]);
+        if (result?.status === 'superseded') {
+          throw new TtsSupersededError();
+        }
+        return { status: 'ready', queued: true, ticketId };
+      } finally {
+        if (rejectAbort) {
+          signal?.removeEventListener('abort', rejectAbort);
+        }
+      }
+    }
+
+    let currentWaitMs = entered.waitMs;
+    while (true) {
+      await waitWithAbort(currentWaitMs, signal);
+      if (typeof coordinator.claimUser !== 'function') {
+        return { status: 'ready', queued: true, ticketId };
+      }
+      const claimed = await coordinator.claimUser({ userId, ticketId });
+      if (claimed.status === 'superseded') {
+        throw new TtsSupersededError();
+      }
+      if (claimed.status === 'ready') {
+        return { status: 'ready', queued: true, ticketId };
+      }
+      currentWaitMs = Math.max(15, claimed.waitMs || 50);
+    }
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
 
 function combineAbortSignals(timeoutMs, parentSignal) {
   const controller = new AbortController();
@@ -256,9 +657,63 @@ async function fetchRemoteSingle({
   }
 }
 
+async function pickNextEndpoint({
+  coordinator,
+  remoteServers,
+  attempted,
+  includeLocal,
+  maxEndpointWaitMs,
+  signal,
+  onLog
+}) {
+  if (typeof coordinator?.acquire === 'function') {
+    let waited = false;
+    while (!signal?.aborted) {
+      const pick = await coordinator.acquire({
+        servers: remoteServers,
+        excludeIds: [...attempted],
+        includeLocal
+      });
+      if (pick?.nodeId) return pick.nodeId;
+
+      if (!waited && attempted.size === 0 && pick?.waitMs > 0 && pick.waitMs <= maxEndpointWaitMs) {
+        waited = true;
+        onLog?.('tts_router_endpoint_wait', { waitMs: pick.waitMs });
+        await waitWithAbort(pick.waitMs + 15, signal);
+        continue;
+      }
+
+      if (attempted.size === 0 && pick?.waitMs > 0) {
+        throw new TtsRateLimitError(
+          'All Edge TTS endpoints reached their 15s rate limit',
+          pick.waitMs
+        );
+      }
+      return null;
+    }
+    return null;
+  }
+
+  // Fallback for minimal mock coordinators implementing only `.select()`
+  let orderedNodes = includeLocal ? ['local', ...remoteServers] : [...remoteServers];
+  try {
+    const selection = await coordinator.select({ servers: remoteServers });
+    if (Array.isArray(selection?.nodes) && selection.nodes.length > 0) {
+      orderedNodes = selection.nodes;
+    }
+  } catch {
+    // Coordinator failure falls back to static order.
+  }
+  for (const id of orderedNodes) {
+    if (!attempted.has(id) && (includeLocal || id !== 'local')) return id;
+  }
+  return null;
+}
+
 /**
  * Synthesize single-speed speech across local + configured remote SearchEdgeTTS nodes,
- * automatically failing over across healthy nodes and cooling down failing ones.
+ * strictly rotating across endpoints per request, enforcing 3 req/15s per endpoint,
+ * and failing over across healthy nodes.
  */
 export async function executeTtsSingleViaRouter({
   text,
@@ -271,24 +726,34 @@ export async function executeTtsSingleViaRouter({
   synthesizeLocal,
   fetchImpl = fetch,
   timeoutMs = DEFAULT_TTS_TIMEOUT_MS,
+  maxEndpointWaitMs = DEFAULT_TTS_ENDPOINT_MAX_WAIT_MS,
   signal,
   onLog
 }) {
   const remoteServers = parseTtsServers(servers);
-  let orderedNodes = ['local', ...remoteServers];
-  try {
-    const selection = await coordinator.select({ servers: remoteServers });
-    if (Array.isArray(selection?.nodes) && selection.nodes.length > 0) {
-      orderedNodes = selection.nodes;
-    }
-  } catch {
-    // Coordinator failure falls back cleanly to static local + remote order.
-  }
-
+  const includeLocal = typeof synthesizeLocal === 'function';
+  const attempted = new Set();
   let lastError = null;
-  for (const nodeId of orderedNodes) {
-    if (signal?.aborted) break;
-    if (nodeId === 'local' && typeof synthesizeLocal !== 'function') continue;
+
+  while (!signal?.aborted) {
+    let nodeId = null;
+    try {
+      nodeId = await pickNextEndpoint({
+        coordinator,
+        remoteServers,
+        attempted,
+        includeLocal,
+        maxEndpointWaitMs,
+        signal,
+        onLog
+      });
+    } catch (rateError) {
+      lastError = rateError;
+      break;
+    }
+
+    if (!nodeId) break;
+    attempted.add(nodeId);
 
     try {
       const result =
@@ -317,7 +782,8 @@ export async function executeTtsSingleViaRouter({
       };
     } catch (error) {
       lastError = error;
-      const status = Number(error?.status) || (/HTTP\s+(403|429)/.test(String(error?.message || '')) ? 429 : 502);
+      const status =
+        Number(error?.status) || (/HTTP\s+(403|429)/.test(String(error?.message || '')) ? 429 : 502);
       const message = error instanceof Error ? error.message : String(error);
       await coordinator.report({ nodeId, ok: false, status, error: message }).catch(() => {});
       onLog?.('tts_router_failover', { node: nodeId, status, error: message });
@@ -424,8 +890,8 @@ function nodeIdFromUrl(url) {
 }
 
 /**
- * Stream multi-speed TTS batch across local + remote SearchEdgeTTS nodes, automatically
- * spilling any missing/failed speeds onto the next healthy node in the pool.
+ * Stream multi-speed TTS batch across local + remote SearchEdgeTTS nodes, strictly rotating
+ * per-request and enforcing 3 req/15s per endpoint while spilling missing speeds onto the next node.
  */
 export async function executeTtsBatchViaRouter({
   text,
@@ -438,6 +904,7 @@ export async function executeTtsBatchViaRouter({
   synthesizeLocalBatch,
   fetchImpl = fetch,
   timeoutMs = DEFAULT_TTS_BATCH_TIMEOUT_MS,
+  maxEndpointWaitMs = DEFAULT_TTS_ENDPOINT_MAX_WAIT_MS,
   onVariant,
   signal,
   onLog
@@ -446,19 +913,27 @@ export async function executeTtsBatchViaRouter({
   const missing = new Set(speeds);
   if (missing.size === 0) return [];
 
-  let orderedNodes = ['local', ...remoteServers];
-  try {
-    const selection = await coordinator.select({ servers: remoteServers });
-    if (Array.isArray(selection?.nodes) && selection.nodes.length > 0) {
-      orderedNodes = selection.nodes;
-    }
-  } catch {
-    // Coordinator failure falls back cleanly to static local + remote order.
-  }
+  const includeLocal = typeof synthesizeLocalBatch === 'function';
+  const attempted = new Set();
 
-  for (const nodeId of orderedNodes) {
-    if (missing.size === 0 || signal?.aborted) break;
-    if (nodeId === 'local' && typeof synthesizeLocalBatch !== 'function') continue;
+  while (missing.size > 0 && !signal?.aborted) {
+    let nodeId = null;
+    try {
+      nodeId = await pickNextEndpoint({
+        coordinator,
+        remoteServers,
+        attempted,
+        includeLocal,
+        maxEndpointWaitMs,
+        signal,
+        onLog
+      });
+    } catch {
+      break;
+    }
+
+    if (!nodeId) break;
+    attempted.add(nodeId);
 
     let delivered = 0;
     try {
@@ -496,7 +971,8 @@ export async function executeTtsBatchViaRouter({
         onLog?.('tts_router_failover', { node: nodeId, status: 502, error: 'No speeds produced' });
       }
     } catch (error) {
-      const status = Number(error?.status) || (/HTTP\s+(403|429)/.test(String(error?.message || '')) ? 429 : 502);
+      const status =
+        Number(error?.status) || (/HTTP\s+(403|429)/.test(String(error?.message || '')) ? 429 : 502);
       const message = error instanceof Error ? error.message : String(error);
       await coordinator.report({ nodeId, ok: false, status, error: message }).catch(() => {});
       onLog?.('tts_router_failover', { node: nodeId, status, error: message });

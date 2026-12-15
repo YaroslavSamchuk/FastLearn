@@ -15,8 +15,11 @@ import {
 import { sanitizeChatMemory, sanitizeMessageSources } from '../../server/historyCompactor.js';
 import { normalizeAssistantText } from '../utils/textTokens.ts';
 import { log } from './logger';
+import { defaultClientSpeechQueue } from './speechQueue.ts';
 import {
   RetryableTtsError,
+  createSupersededTtsError,
+  isAbortLikeError,
   runWithTransientTtsRetry
 } from './speechRetry.ts';
 import type { AssistantStatusEvent, WaitingPhase } from './waitingStatus.ts';
@@ -713,42 +716,50 @@ export async function fetchSpeechAudio(
   signal?: AbortSignal,
   voice?: string
 ): Promise<Blob> {
-  const scoped = createScopedAbort(signal, 24_000);
-  try {
-    return await runWithTransientTtsRetry(
-      async () => {
-        const response = await fetch(ttsUrl(text, language, speed, voice), {
-          credentials: 'same-origin',
-          signal: scoped.signal
-        });
-        const contentType = response.headers.get('content-type') ?? '';
-        if (!response.ok) {
-          throw new ApiError(
-            `TTS returned HTTP ${response.status} (${contentType || 'no content type'})`,
-            response.status
-          );
-        }
-        if (!contentType.includes('audio')) {
-          throw new RetryableTtsError(
-            `TTS returned HTTP ${response.status} (${contentType || 'no content type'})`,
-            response.status
-          );
-        }
+  return await defaultClientSpeechQueue.enqueue(async () => {
+    const scoped = createScopedAbort(signal, 24_000);
+    try {
+      return await runWithTransientTtsRetry(
+        async () => {
+          const response = await fetch(ttsUrl(text, language, speed, voice), {
+            credentials: 'same-origin',
+            signal: scoped.signal
+          });
+          if (
+            response.status === 409 ||
+            response.headers.get('x-fastlearn-tts-superseded') === '1'
+          ) {
+            throw createSupersededTtsError();
+          }
+          const contentType = response.headers.get('content-type') ?? '';
+          if (!response.ok) {
+            throw new ApiError(
+              `TTS returned HTTP ${response.status} (${contentType || 'no content type'})`,
+              response.status
+            );
+          }
+          if (!contentType.includes('audio')) {
+            throw new RetryableTtsError(
+              `TTS returned HTTP ${response.status} (${contentType || 'no content type'})`,
+              response.status
+            );
+          }
 
-        const audio = await response.blob();
-        if (audio.size === 0) {
-          throw new RetryableTtsError('TTS returned an empty audio file', response.status);
-        }
-        if (response.headers.get('x-fastlearn-tts-source')?.startsWith('bing-http')) {
-          transientSpeechBlobs.add(audio);
-        }
-        return audio;
-      },
-      { signal: scoped.signal }
-    );
-  } finally {
-    scoped.cleanup();
-  }
+          const audio = await response.blob();
+          if (audio.size === 0) {
+            throw new RetryableTtsError('TTS returned an empty audio file', response.status);
+          }
+          if (response.headers.get('x-fastlearn-tts-source')?.startsWith('bing-http')) {
+            transientSpeechBlobs.add(audio);
+          }
+          return audio;
+        },
+        { signal: scoped.signal }
+      );
+    } finally {
+      scoped.cleanup();
+    }
+  }, signal);
 }
 
 export function ttsUrl(text: string, language: Language, speed: number, voice?: string): string {
@@ -792,6 +803,14 @@ export function createSpeechBatchLoader(
     pending.set(speed, { settled: false, resolve, reject, promise });
   }
 
+  const rejectAllRemaining = (error: unknown) => {
+    for (const entry of pending.values()) {
+      if (entry.settled) continue;
+      entry.settled = true;
+      entry.reject(error);
+    }
+  };
+
   const fallbackRemaining = () => {
     for (const [speed, entry] of pending.entries()) {
       if (entry.settled) continue;
@@ -801,20 +820,32 @@ export function createSpeechBatchLoader(
   };
 
   void (async () => {
-    const batchScoped = createScopedAbort(signal, 28_000);
+    const scopeHolder: { current: ReturnType<typeof createScopedAbort> | null } = { current: null };
     try {
-      const response = await fetch('/api/tts/batch', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text,
-          lang: language,
-          speeds,
-          ...(voice ? { voice } : {})
-        }),
-        signal: batchScoped.signal
-      });
+      const response = await defaultClientSpeechQueue.enqueue(async () => {
+        const scoped = createScopedAbort(signal, 28_000);
+        scopeHolder.current = scoped;
+        return fetch('/api/tts/batch', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text,
+            lang: language,
+            speeds,
+            ...(voice ? { voice } : {})
+          }),
+          signal: scoped.signal
+        });
+      }, signal);
+
+      if (
+        response.status === 409 ||
+        response.headers.get('x-fastlearn-tts-superseded') === '1'
+      ) {
+        rejectAllRemaining(createSupersededTtsError());
+        return;
+      }
 
       const contentType = response.headers.get('content-type') ?? '';
       if (!response.ok || !contentType.includes('ndjson') || !response.body) {
@@ -869,10 +900,14 @@ export function createSpeechBatchLoader(
 
       if (buffer.trim()) handleLine(buffer);
       fallbackRemaining();
-    } catch {
+    } catch (error) {
+      if (isAbortLikeError(error, signal)) {
+        rejectAllRemaining(error);
+        return;
+      }
       fallbackRemaining();
     } finally {
-      batchScoped.cleanup();
+      scopeHolder.current?.cleanup();
     }
   })();
 

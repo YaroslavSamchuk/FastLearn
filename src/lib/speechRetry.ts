@@ -1,4 +1,19 @@
 const RETRYABLE_TTS_STATUSES = new Set([429, 500, 502, 503, 504]);
+const supersededTtsErrors = new WeakSet<object>();
+
+export function createSupersededTtsError(
+  message = 'TTS request replaced by a newer request'
+): DOMException {
+  const err = new DOMException(message, 'AbortError');
+  supersededTtsErrors.add(err);
+  return err;
+}
+
+export function isSupersededTtsError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if (supersededTtsErrors.has(error)) return true;
+  return Boolean((error as { superseded?: unknown }).superseded === true);
+}
 
 export function isRetryableTtsStatus(status: number): boolean {
   return RETRYABLE_TTS_STATUSES.has(status);
@@ -6,7 +21,11 @@ export function isRetryableTtsStatus(status: number): boolean {
 
 export function isAbortLikeError(error: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return true;
-  return error instanceof DOMException && error.name === 'AbortError';
+  if (isSupersededTtsError(error)) return true;
+  if (error instanceof DOMException && error.name === 'AbortError') return true;
+  return Boolean(
+    error && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError'
+  );
 }
 
 export class RetryableTtsError extends Error {
@@ -42,7 +61,7 @@ export function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 
 /**
  * Retries transient Edge TTS failures (502/503/504/429/network hiccups) with short backoff
- * while cancelling immediately if the caller aborts.
+ * while cancelling immediately if the caller aborts or the request is superseded.
  */
 export async function runWithTransientTtsRetry<T>(
   operation: (attempt: number) => Promise<T>,

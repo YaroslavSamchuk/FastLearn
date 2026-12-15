@@ -86,12 +86,17 @@ import {
 } from '../server/ttsConfig.js';
 import {
   DEFAULT_TTS_SERVERS,
+  TtsRateLimitError,
   TtsRouterState,
+  TtsSupersededError,
+  acquireUserTtsSlot,
   executeTtsBatchViaRouter,
   executeTtsSingleViaRouter,
   parseTtsServers,
   prewarmTtsServers,
-  type TtsCoordinator
+  type TtsAcquireResult,
+  type TtsCoordinator,
+  type TtsUserQueueResult
 } from '../server/ttsRouter.js';
 import { synthesizeEdgeSpeech, synthesizeEdgeSpeechBatch } from './edgeTts';
 
@@ -212,6 +217,21 @@ export class MongoDatabase extends DurableObject<Env> {
       return Response.json({ servers: this.searchState.snapshot() });
     }
 
+    if (request.method === 'POST' && pathname === '/tts-router/acquire') {
+      const payload = await request.json() as {
+        servers?: string[];
+        excludeIds?: string[];
+        includeLocal?: boolean;
+      };
+      this.ttsState.syncServers(payload.servers || []);
+      return Response.json(
+        this.ttsState.acquireNextNode({
+          excludeIds: payload.excludeIds,
+          includeLocal: payload.includeLocal
+        })
+      );
+    }
+
     if (request.method === 'POST' && pathname === '/tts-router/select') {
       const payload = await request.json() as { servers?: string[] };
       this.ttsState.syncServers(payload.servers || []);
@@ -222,6 +242,26 @@ export class MongoDatabase extends DurableObject<Env> {
       const payload = await request.json() as { nodeId: string; ok: boolean; status?: number; error?: string };
       this.ttsState.reportOutcome(payload);
       return Response.json({ ok: true });
+    }
+
+    if (request.method === 'POST' && pathname === '/tts-router/user-enter') {
+      const payload = await request.json() as { userId?: string };
+      return Response.json(this.ttsState.enterUserQueue(payload));
+    }
+
+    if (request.method === 'POST' && pathname === '/tts-router/user-claim') {
+      const payload = await request.json() as { userId?: string; ticketId?: number };
+      return Response.json(this.ttsState.claimUserQueue(payload));
+    }
+
+    if (request.method === 'POST' && pathname === '/tts-router/user-wait') {
+      const payload = await request.json() as { userId?: string; ticketId?: number };
+      return Response.json(await this.ttsState.waitUserQueue(payload));
+    }
+
+    if (request.method === 'POST' && pathname === '/tts-router/user-cancel') {
+      const payload = await request.json() as { userId?: string; ticketId?: number };
+      return Response.json(this.ttsState.cancelUserQueue(payload));
     }
 
     if (request.method === 'GET' && pathname === '/tts-router/snapshot') {
@@ -297,7 +337,7 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
-  'Access-Control-Expose-Headers': 'x-fastlearn-model, x-fastlearn-tts-source'
+  'Access-Control-Expose-Headers': 'x-fastlearn-model, x-fastlearn-tts-source, x-fastlearn-tts-superseded'
 };
 
 interface ClientMessage {
@@ -421,6 +461,15 @@ function createDurableSearchCoordinator(env: Env): SearchCoordinator {
 function createDurableTtsCoordinator(env: Env): TtsCoordinator {
   const stub = env.MONGO.get(env.MONGO.idFromName('fastlearn-tts-router'));
   return {
+    async acquire(payload) {
+      const response = await stub.fetch('https://tts-router.internal/tts-router/acquire', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!response.ok) throw new HttpError(503, 'TTS router coordinator failed');
+      return response.json() as Promise<TtsAcquireResult>;
+    },
     async select(payload) {
       const response = await stub.fetch('https://tts-router.internal/tts-router/select', {
         method: 'POST',
@@ -436,6 +485,41 @@ function createDurableTtsCoordinator(env: Env): TtsCoordinator {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(outcome)
       }).catch(() => {});
+    },
+    async enterUser(payload) {
+      const response = await stub.fetch('https://tts-router.internal/tts-router/user-enter', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!response.ok) throw new HttpError(503, 'TTS user queue coordinator failed');
+      return response.json() as Promise<TtsUserQueueResult>;
+    },
+    async claimUser(payload) {
+      const response = await stub.fetch('https://tts-router.internal/tts-router/user-claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!response.ok) throw new HttpError(503, 'TTS user queue coordinator failed');
+      return response.json() as Promise<TtsUserQueueResult>;
+    },
+    async waitUser(payload) {
+      const response = await stub.fetch('https://tts-router.internal/tts-router/user-wait', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!response.ok) throw new HttpError(503, 'TTS user queue coordinator failed');
+      return response.json() as Promise<TtsUserQueueResult>;
+    },
+    async cancelUser(payload) {
+      const response = await stub.fetch('https://tts-router.internal/tts-router/user-cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).catch(() => null);
+      return response?.ok ? (response.json() as Promise<{ ok: boolean }>) : { ok: false };
     }
   };
 }
@@ -2183,7 +2267,14 @@ function encodeBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function handleTts(url: URL, env: Env, id: string, ctx?: ExecutionContext): Promise<Response> {
+async function handleTts(
+  request: Request,
+  url: URL,
+  env: Env,
+  id: string,
+  user: StoredUser,
+  ctx?: ExecutionContext
+): Promise<Response> {
   const text = cleanString(url.searchParams.get('text'), MAX_TTS_CHARS);
   if (!text) throw new HttpError(400, 'text is required');
 
@@ -2205,6 +2296,27 @@ async function handleTts(url: URL, env: Env, id: string, ctx?: ExecutionContext)
   const coordinator = createDurableTtsCoordinator(env);
 
   try {
+    await acquireUserTtsSlot({
+      userId: user.googleSub,
+      coordinator,
+      signal: request.signal
+    });
+  } catch (error) {
+    if (error instanceof TtsSupersededError) {
+      logEvent('tts_user_superseded', { id, user: user.googleSub });
+      return json(
+        { error: error.message, superseded: true },
+        409,
+        { 'x-fastlearn-tts-superseded': '1' }
+      );
+    }
+    if (request.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      return json({ error: 'TTS request aborted' }, 499);
+    }
+    throw error;
+  }
+
+  try {
     const result = await executeTtsSingleViaRouter({
       text,
       language,
@@ -2213,6 +2325,7 @@ async function handleTts(url: URL, env: Env, id: string, ctx?: ExecutionContext)
       servers: ttsServers,
       apiKey: ttsApiKey,
       coordinator,
+      signal: request.signal,
       synthesizeLocal: () => synthesizeSpeech(text, language, speed, id, voice),
       onLog: (event, data) => logEvent(event, { id, ...data })
     });
@@ -2220,12 +2333,25 @@ async function handleTts(url: URL, env: Env, id: string, ctx?: ExecutionContext)
     if (result.cacheable) writeCachedTts(cacheKey, result.audio, result.source, ctx);
     return response;
   } catch (error) {
+    if (error instanceof TtsRateLimitError) {
+      return json(
+        { error: error.message, retryAfterMs: error.retryAfterMs },
+        429,
+        { 'Retry-After': String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))) }
+      );
+    }
     if (error instanceof HttpError) throw error;
     throw new HttpError(502, 'Speech synthesis is unavailable right now');
   }
 }
 
-async function handleTtsBatch(request: Request, env: Env, id: string, ctx?: ExecutionContext): Promise<Response> {
+async function handleTtsBatch(
+  request: Request,
+  env: Env,
+  id: string,
+  user: StoredUser,
+  ctx?: ExecutionContext
+): Promise<Response> {
   if (request.method !== 'POST') throw new HttpError(405, 'Use POST for /api/tts/batch');
   const parsed = await readJsonBody(request);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -2263,6 +2389,38 @@ async function handleTtsBatch(request: Request, env: Env, id: string, ctx?: Exec
   const ttsApiKey = (env.EDGE_TTS_API_KEY ?? env.SEARXNG_API_KEY ?? '').trim();
   const coordinator = createDurableTtsCoordinator(env);
 
+  const preloadedMatches = await Promise.all(
+    speeds.map(async (speed) => {
+      const cacheKey = buildTtsCacheRequest(language, voice, speed, clipped);
+      const cached = await readCachedTts(cacheKey, id, language, voice, clipped.length);
+      return { speed, cached };
+    })
+  );
+  const hasMissingSpeeds = preloadedMatches.some(({ cached }) => !cached);
+
+  if (hasMissingSpeeds) {
+    try {
+      await acquireUserTtsSlot({
+        userId: user.googleSub,
+        coordinator,
+        signal: request.signal
+      });
+    } catch (error) {
+      if (error instanceof TtsSupersededError) {
+        logEvent('tts_batch_user_superseded', { id, user: user.googleSub });
+        return json(
+          { error: error.message, superseded: true },
+          409,
+          { 'x-fastlearn-tts-superseded': '1' }
+        );
+      }
+      if (request.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        return json({ error: 'TTS request aborted' }, 499);
+      }
+      throw error;
+    }
+  }
+
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const sendLine = (payload: Record<string, unknown>) => {
@@ -2271,15 +2429,7 @@ async function handleTtsBatch(request: Request, env: Env, id: string, ctx?: Exec
 
       try {
         const missingSpeeds: number[] = [];
-        const cachedMatches = await Promise.all(
-          speeds.map(async (speed) => {
-            const cacheKey = buildTtsCacheRequest(language, voice, speed, clipped);
-            const cached = await readCachedTts(cacheKey, id, language, voice, clipped.length);
-            return { speed, cached };
-          })
-        );
-
-        for (const { speed, cached } of cachedMatches) {
+        for (const { speed, cached } of preloadedMatches) {
           if (cached) {
             const bytes = new Uint8Array(await cached.arrayBuffer());
             sendLine({ speed, audioBase64: encodeBase64(bytes), source: 'cache' });
@@ -2842,8 +2992,8 @@ async function routeApi(
   if (url.pathname === '/api/translate') return handleTranslation(request, env, id, ctx);
   if (url.pathname === '/api/ipa') return handlePronunciation(request, env, id, ctx);
   if (url.pathname === '/api/transcribe') return handleTranscribe(request, env, id, ctx);
-  if (url.pathname === '/api/tts') return handleTts(url, env, id, ctx);
-  if (url.pathname === '/api/tts/batch') return handleTtsBatch(request, env, id, ctx);
+  if (url.pathname === '/api/tts') return handleTts(request, url, env, id, user, ctx);
+  if (url.pathname === '/api/tts/batch') return handleTtsBatch(request, env, id, user, ctx);
 
   throw new HttpError(404, `Unknown API route: ${url.pathname}`);
 }
