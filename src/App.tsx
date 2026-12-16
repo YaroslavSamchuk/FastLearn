@@ -82,7 +82,7 @@ import {
   saveCachedAttachment
 } from './lib/attachmentCache.ts';
 import { loadSpeechAudio } from './lib/speechAudioCache.ts';
-import { SPEECH_PLAYBACK_SPEEDS, toSpeechText } from './lib/speech.ts';
+import { getAutoPreloadSpeechSpeeds, SPEECH_PLAYBACK_SPEEDS, toSpeechText } from './lib/speech.ts';
 import {
   getCachedSpeech,
   saveCachedSpeech,
@@ -119,7 +119,8 @@ function preloadAssistantAudio(
   const spokenText = toSpeechText(text, language);
   if (!spokenText) return;
 
-  const uniqueSpeeds = Array.from(new Set(speeds.length > 0 ? speeds : SPEECH_PLAYBACK_SPEEDS));
+  const [primarySpeed] = getAutoPreloadSpeechSpeeds(speeds);
+  if (primarySpeed === undefined) return;
 
   const preloadSpeed = async (speed: number) => {
     const cachedAudio = await getCachedSpeech(userId, language, text, speed, voice).catch((error: unknown) => {
@@ -143,9 +144,7 @@ function preloadAssistantAudio(
     }
   };
 
-  const [primarySpeed, ...secondarySpeeds] = uniqueSpeeds;
   void preloadSpeed(primarySpeed)
-    .then(() => Promise.all(secondarySpeeds.map(preloadSpeed)))
     .then(() => {
       log.info('audio', 'Assistant message audio preloaded', {
         language,

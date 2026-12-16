@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   addDanishPhrasePauses,
   clampPlaybackSpeed,
+  getAutoPreloadSpeechSpeeds,
   SPEECH_PLAYBACK_SPEEDS,
   toSpeechText
 } from './speech.ts';
@@ -23,6 +24,14 @@ test('uses the same synthesized speed options for messages and selected phrases'
   assert.equal(clampPlaybackSpeed(0.5), 0.5);
   assert.equal(clampPlaybackSpeed(0.4), 0.5);
   assert.equal(clampPlaybackSpeed(0.8), 0.7);
+});
+
+test('auto-preloads only the first playback speed without requesting 2nd and 3rd speeds', () => {
+  assert.deepEqual(getAutoPreloadSpeechSpeeds(), [1]);
+  assert.deepEqual(getAutoPreloadSpeechSpeeds([1, 0.7, 0.5]), [1]);
+  assert.deepEqual(getAutoPreloadSpeechSpeeds([1.25, 0.85, 0.6]), [1.25]);
+  assert.deepEqual(getAutoPreloadSpeechSpeeds([0.9, 0.9, 0.5]), [0.9]);
+  assert.deepEqual(getAutoPreloadSpeechSpeeds([]), [1]);
 });
 
 test('strips non-target and UI correction labels from English speech text', () => {

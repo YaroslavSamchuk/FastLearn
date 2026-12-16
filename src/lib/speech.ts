@@ -66,6 +66,13 @@ export function clampPlaybackSpeed(speed: number): number {
   );
 }
 
+export function getAutoPreloadSpeechSpeeds(
+  speeds: readonly number[] = SPEECH_PLAYBACK_SPEEDS
+): number[] {
+  const unique = Array.from(new Set(speeds.length > 0 ? speeds : SPEECH_PLAYBACK_SPEEDS));
+  return unique.length > 0 ? [unique[0]] : [];
+}
+
 export function normalizeCustomPlaybackSpeed(speed: number): number {
   return normalizeSpeedValue(speed, 1);
 }

@@ -9,7 +9,6 @@ import { computePopoverPosition } from '../utils/popoverPosition.ts';
 import { log } from '../lib/logger.ts';
 import type { TranscribeResult } from '../lib/api.ts';
 import {
-  createSpeechBatchLoader,
   fetchSpeechAudio,
   getPronunciation,
   isCacheableSpeechAudio,
@@ -17,12 +16,12 @@ import {
 } from '../lib/api.ts';
 import {
   addDanishPhrasePauses,
+  getAutoPreloadSpeechSpeeds,
   PHRASE_PLAYBACK_SPEEDS,
   toSpeechText
 } from '../lib/speech.ts';
 import {
   getPrefetchedSpeechAudio,
-  hasPendingSpeechAudio,
   loadSpeechAudioVariants,
   seedPrefetchedSpeechAudio
 } from '../lib/speechAudioCache.ts';
@@ -74,8 +73,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   const [loadingPronunciation, setLoadingPronunciation] = useState(true);
   const [translationError, setTranslationError] = useState<string | null>(null);
   const [pronunciationError, setPronunciationError] = useState(false);
-  const [readyPhraseSpeeds, setReadyPhraseSpeeds] = useState<number[]>([]);
-  const [failedPhraseSpeeds, setFailedPhraseSpeeds] = useState<number[]>([]);
+  const [loadingPhraseSpeeds, setLoadingPhraseSpeeds] = useState<number[]>([]);
   const [attempt, setAttempt] = useState(0);
   const [copied, setCopied] = useState(false);
   const [style, setStyle] = useState<React.CSSProperties>({
@@ -93,8 +91,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     setLoadingPronunciation(true);
     setTranslationError(null);
     setPronunciationError(false);
-    setReadyPhraseSpeeds([]);
-    setFailedPhraseSpeeds([]);
+    setLoadingPhraseSpeeds([]);
     setData(null);
 
     const saveHistory = (
@@ -113,15 +110,6 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
       const speechInput =
         language === 'da' ? addDanishPhrasePauses(selection.text) : selection.text;
       const speechText = toSpeechText(speechInput, language);
-
-      const memoryReadySpeeds = speechText
-        ? phraseSpeeds.filter((speed) =>
-            Boolean(getPrefetchedSpeechAudio(language, speechText, speed, voice))
-          )
-        : [];
-      if (memoryReadySpeeds.length > 0) {
-        setReadyPhraseSpeeds(memoryReadySpeeds);
-      }
 
       const readCacheWithTimeout = <T,>(
         promise: Promise<T | null>,
@@ -254,9 +242,6 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
 
         for (const speed of phraseSpeeds) {
           if (getPrefetchedSpeechAudio(language, speechText, speed, voice)) {
-            setReadyPhraseSpeeds((previous) =>
-              previous.includes(speed) ? previous : [...previous, speed]
-            );
             continue;
           }
 
@@ -266,9 +251,6 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
 
           if (storedAudio) {
             seedPrefetchedSpeechAudio(language, speechText, speed, storedAudio, voice);
-            setReadyPhraseSpeeds((previous) =>
-              previous.includes(speed) ? previous : [...previous, speed]
-            );
             // Migrate legacy separated Danish audio into the unified selection entry
             if (!getEntryAudioForSpeed(primaryAudioEntry, speed) && userId) {
               migratedFromLegacy = true;
@@ -285,17 +267,17 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
           void deleteTranslationHistoryEntryByKey(legacySpeechCached.key).catch(() => {});
         }
 
-        if (missingSpeeds.length > 0) {
-          const primarySpeed = phraseSpeeds[0];
-          const firstMissing = missingSpeeds.includes(primarySpeed) ? [primarySpeed] : [];
-          const secondaryMissing = missingSpeeds.filter((speed) => speed !== primarySpeed);
+        const autoMissingSpeeds = getAutoPreloadSpeechSpeeds(phraseSpeeds).filter((speed) =>
+          missingSpeeds.includes(speed)
+        );
+
+        if (autoMissingSpeeds.length > 0) {
+          setLoadingPhraseSpeeds(autoMissingSpeeds);
 
           const speechCallbacks = {
             onSpeedReady: (speed: number, audio: Blob) => {
               if (active) {
-                setReadyPhraseSpeeds((previous) =>
-                  previous.includes(speed) ? previous : [...previous, speed]
-                );
+                setLoadingPhraseSpeeds((previous) => previous.filter((item) => item !== speed));
               }
               if (userId && isCacheableSpeechAudio(audio)) {
                 void saveCachedSpeech(
@@ -310,12 +292,10 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
               }
             },
             onSpeedError: (speed: number, reason: unknown) => {
-              if (reason instanceof DOMException && reason.name === 'AbortError') return;
               if (active) {
-                setFailedPhraseSpeeds((previous) =>
-                  previous.includes(speed) ? previous : [...previous, speed]
-                );
+                setLoadingPhraseSpeeds((previous) => previous.filter((item) => item !== speed));
               }
+              if (reason instanceof DOMException && reason.name === 'AbortError') return;
               log.warn('audio', 'Could not preload selected phrase audio', {
                 speed,
                 error: reason instanceof Error ? reason.message : String(reason)
@@ -324,75 +304,14 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
           };
 
           tasks.push(
-            (async () => {
-              let firstAbortedOrSuperseded = false;
-              if (firstMissing.length > 0) {
-                await loadSpeechAudioVariants(
-                  language,
-                  speechText,
-                  firstMissing,
-                  (speed) => fetchSpeechAudio(speechText, language, speed, controller.signal, voice || undefined),
-                  speechCallbacks,
-                  voice
-                ).catch((reason: unknown) => {
-                  if (reason instanceof DOMException && reason.name === 'AbortError') {
-                    firstAbortedOrSuperseded = true;
-                  }
-                });
-              }
-
-              if (
-                !active ||
-                controller.signal.aborted ||
-                firstAbortedOrSuperseded ||
-                secondaryMissing.length === 0
-              ) {
-                return;
-              }
-
-              const unstartedSecondary = secondaryMissing.filter(
-                (speed) =>
-                  !getPrefetchedSpeechAudio(language, speechText, speed, voice) &&
-                  !hasPendingSpeechAudio(language, speechText, speed, voice)
-              );
-              const inFlightOrReadySecondary = secondaryMissing.filter(
-                (speed) => !unstartedSecondary.includes(speed)
-              );
-
-              if (inFlightOrReadySecondary.length > 0) {
-                await loadSpeechAudioVariants(
-                  language,
-                  speechText,
-                  inFlightOrReadySecondary,
-                  (speed) => fetchSpeechAudio(speechText, language, speed, controller.signal, voice || undefined),
-                  speechCallbacks,
-                  voice
-                ).catch(() => {});
-              }
-
-              if (!active || controller.signal.aborted || unstartedSecondary.length === 0) return;
-
-              const loadBatch =
-                unstartedSecondary.length > 1
-                  ? createSpeechBatchLoader(
-                      speechText,
-                      language,
-                      unstartedSecondary,
-                      voice || undefined,
-                      controller.signal
-                    )
-                  : (speed: number) =>
-                      fetchSpeechAudio(speechText, language, speed, controller.signal, voice || undefined);
-
-              await loadSpeechAudioVariants(
-                language,
-                speechText,
-                unstartedSecondary,
-                loadBatch,
-                speechCallbacks,
-                voice
-              ).catch(() => {});
-            })()
+            loadSpeechAudioVariants(
+              language,
+              speechText,
+              autoMissingSpeeds,
+              (speed) => fetchSpeechAudio(speechText, language, speed, controller.signal, voice || undefined),
+              speechCallbacks,
+              voice
+            ).catch(() => {})
           );
         }
       }
@@ -662,7 +581,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
               >
                 {active ? (
                   <AudioVisualizer isPlaying barColor="bg-[#1c1917]" />
-                ) : !readyPhraseSpeeds.includes(speed) && !failedPhraseSpeeds.includes(speed) ? (
+                ) : loadingPhraseSpeeds.includes(speed) ? (
                   <Loader2 className="h-4 w-4 shrink-0 animate-spin" strokeWidth={1.5} />
                 ) : (
                   <Volume2 className="h-4 w-4 shrink-0" strokeWidth={1.5} />
